@@ -35,6 +35,8 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.26.1] - 2026-11-30
+
 ### Fixed
 
 - `scripts/verify-image.sh` (rebuilding a release image's binaries to check them) stopped with "is linux/amd64 here, not linux/arm64" on Docker's containerd image store, the default for new installs since Docker 29, so it could only check the amd64 image. It now checks every platform on either image store. This also stopped the v1.26.0 release from publishing its GitHub Release; v1.26.1 is the same app with this fix.
