@@ -36,7 +36,7 @@ SafeShare supports two authentication modes for file uploads, controlled by the 
 - All uploads are linked to user accounts for full accountability
 - Provides audit trails for compliance requirements
 - Recommended for private deployments and controlled environments
-- Frontend hides Dropoff tab for unauthenticated users and displays "Login to Upload" button
+- Frontend hides Dropoff tab for unauthenticated users and displays a "Sign in to upload" button
 - After successful login, Dropoff tab appears automatically
 
 **Use Cases:**
