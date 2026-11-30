@@ -2734,6 +2734,13 @@
         }
 
         @media (max-width: 640px), (max-height: 500px) {
+            /* The header scrolls away here instead of staying pinned: on a
+               phone it would cover a third of the screen (same as the admin
+               dashboard) */
+            .header {
+                position: static;
+            }
+
             /* Primary actions stay reachable inside a scrolling modal */
             .modal-content {
                 --modal-pad: 20px;

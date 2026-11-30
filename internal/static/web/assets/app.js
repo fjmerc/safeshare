@@ -246,8 +246,11 @@
                 dropoffContent.classList.remove('active');
             }
 
-            // Show login button for users to authenticate
-            if (loginToUploadBtn) loginToUploadBtn.classList.remove('hidden');
+            // Show the sign-in-to-upload button, except in anonymous mode:
+            // there it would invite anonymous visitors to sign in (and they
+            // all share one login lockout behind Tor). Account holders on such
+            // a site go to /login directly.
+            if (loginToUploadBtn) loginToUploadBtn.classList.toggle('hidden', serverConfig.anonymous_mode !== false);
 
             // Make sure Pickup tab is visible and active
             if (pickupButton) pickupButton.classList.add('active');
@@ -461,9 +464,43 @@
             userName.textContent = currentUser.username;
         } else {
             userMenu.classList.add('hidden');
+            userMenuDropdown.classList.remove('show');
         }
+        updateAccountControls();
         // Update Dropoff tab visibility when auth status changes
         updateDropoffTabVisibility();
+    }
+
+    // Top-right account link: "Dashboard" when signed in, "Sign in" when
+    // signed out. Sign in shows only once the server's settings have loaded
+    // and never in anonymous mode, where it would invite anonymous visitors
+    // to identify themselves (and share one login lockout behind Tor).
+    function updateAccountControls() {
+        const link = document.getElementById('accountLink');
+        if (!link) return;
+        const signedIn = !!currentUser;
+        // Strictly false: settings that don't say count as anonymous
+        const showSignIn = !signedIn && serverConfigLoaded && serverConfig.anonymous_mode === false;
+
+        link.classList.toggle('hidden', !signedIn && !showSignIn);
+        link.classList.toggle('is-dashboard', signedIn);
+        link.setAttribute('href', signedIn ? '/dashboard' : '/login');
+        document.getElementById('accountLinkLabel').textContent = signedIn ? 'Dashboard' : 'Sign in';
+        link.querySelector('.account-icon-signin').classList.toggle('hidden', signedIn);
+        link.querySelector('.account-icon-dashboard').classList.toggle('hidden', !signedIn);
+        // The label is hidden on phones, so the icon-only button needs a name
+        if (signedIn) {
+            link.setAttribute('aria-label', 'Dashboard');
+            link.setAttribute('title', 'Dashboard');
+        } else {
+            link.removeAttribute('aria-label');
+            link.removeAttribute('title');
+        }
+
+        // Phones reserve room above the logo for this group from first paint;
+        // release it when only the theme toggle is left
+        const minimal = link.classList.contains('hidden') && userMenu.classList.contains('hidden');
+        document.body.classList.toggle('header-controls-minimal', minimal);
     }
 
     // Toggle user menu dropdown
@@ -487,23 +524,39 @@
                 credentials: 'include'
             });
 
-            if (response.ok) {
+            // 401: the session had already expired, so this page is signed
+            // out too
+            if (response.ok || response.status === 401) {
                 currentUser = null;
                 showUserStatus(false);
+                // The menu that held focus is gone; keep keyboard users in
+                // the same corner of the page
+                const accountLink = document.getElementById('accountLink');
+                const nextFocus = accountLink && !accountLink.classList.contains('hidden')
+                    ? accountLink : document.getElementById('themeToggle');
+                if (nextFocus) nextFocus.focus();
                 ChunkedUploader.clearRecentUploads();
                 renderRecentUploads();
                 // Optional: show a success message
                 console.log('Logged out successfully');
             } else {
                 console.error('Logout failed');
+                showToast('Could not log out. Please try again.', 'error', 4000);
             }
         } catch (error) {
             console.error('Logout error:', error);
+            showToast('Could not log out. Please try again.', 'error', 4000);
         }
     }
 
     // Setup event listeners
     function setupEventListeners() {
+        // A page restored with Back may show a sign-in state that has since
+        // changed (e.g. logged out on the dashboard); check again
+        window.addEventListener('pageshow', (e) => {
+            if (e.persisted) checkAuth();
+        });
+
         // Warn user before navigating away during upload
         window.addEventListener('beforeunload', (e) => {
             if (uploadState === 'uploading') {
