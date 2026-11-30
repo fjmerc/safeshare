@@ -80,13 +80,29 @@ for plat in $platforms; do
 	docker pull -q --platform "$plat" "$image" >/dev/null 2>&1 || true
 	id=$(docker create --platform "$plat" "$image")
 	img_id=$(docker inspect --format '{{.Image}}' "$id")
-	got=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$img_id")
+	# Docker's containerd image store (the default for new installs since
+	# Docker 29) points every platform's container at the same multi-platform
+	# image, and inspecting that by ID reports this machine's platform. There
+	# the container records the manifest it was created from, and --platform
+	# reads that platform's settings. The older store keeps one image per
+	# platform and records no manifest, so plain inspect is right there.
+	got=$(docker inspect --format '{{with .ImageManifestDescriptor}}{{with .Platform}}{{.OS}}/{{.Architecture}}{{end}}{{end}}' "$id" 2>/dev/null || true)
+	by_platform=0
+	if [ -n "$got" ]; then
+		by_platform=1
+	else
+		got=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$img_id")
+	fi
 	if [ "$got" != "$plat" ]; then
 		docker rm "$id" >/dev/null
 		echo "$image is $got here, not $plat; pull it for $plat first" >&2
 		exit 2
 	fi
-	config=$(docker image inspect --format "$config_format" "$img_id")
+	if [ "$by_platform" = 1 ]; then
+		config=$(docker image inspect --platform "$plat" --format "$config_format" "$img_id")
+	else
+		config=$(docker image inspect --format "$config_format" "$img_id")
+	fi
 	if [ "$config" = "$want_config" ]; then
 		echo "  identical  linux/$arch start command, user, working directory, environment and health check"
 	else
