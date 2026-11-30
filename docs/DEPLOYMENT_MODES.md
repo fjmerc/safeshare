@@ -553,7 +553,7 @@ These profiles are guidelines, not hard rules. You can mix settings to fit your 
 |-----------|-----------|-------------------|
 | `ANONYMOUS_MODE=true` | IP blocking via admin dashboard | You can't ban IPs you don't record |
 | E2E encryption (client-side) | Content scanning / inspection | You can't scan what you can't read |
-| `REQUIRE_AUTH_FOR_UPLOAD=true` | `ANONYMOUS_MODE=true` | Auth creates identity; anonymous mode erases it |
+| `REQUIRE_AUTH_FOR_UPLOAD=true` | `ANONYMOUS_MODE=true` | Auth creates identity; anonymous mode erases it. If you combine them anyway, the homepage shows no sign-in button or "Sign in to upload" tab (every Tor visitor shares one login lockout), so account holders go to `/login` directly |
 | Tor-only deployment | Webhooks to external services | Webhooks leak the server's network identity (SafeShare refuses to enable webhooks or SSO in anonymous mode) |
 | `REQUIRE_CLIENT_ENCRYPTION=true` | `MALWARE_SCAN_REJECT_UNSCANNABLE=true` | Every browser-encrypted upload is unscannable, so every upload would be rejected (logged as an error at startup) |
 

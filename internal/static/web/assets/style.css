@@ -250,42 +250,44 @@ header h1 {
     }
 }
 
-/* User Menu */
+/* User Menu: the homepage's account menu, first in the top-right row
+   (.header-controls). An outlined square like its neighbors. */
 .user-menu {
-    position: fixed;
-    top: 1.5rem;
-    left: 1.5rem;
-    z-index: var(--z-sticky);
+    position: relative;
 }
 
 .user-menu-trigger {
-    background: var(--primary-color);
-    border: none;
-    border-radius: 50%;
-    width: 2.5rem;
-    height: 2.5rem;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-primary);
+    color: var(--text-primary);
     cursor: pointer;
     transition: var(--transition);
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: var(--shadow-md);
-    color: var(--on-accent);
+    box-shadow: var(--shadow-sm);
 }
 
 .user-menu-trigger:hover {
-    background: var(--primary-hover);
+    background: var(--bg-tertiary);
+    border-color: var(--text-secondary);
 }
 
+/* Opens under the trigger, aligned to its right edge. A fixed width keeps
+   it on screen at 320px; long names wrap. */
 .user-menu-dropdown {
     position: absolute;
     top: calc(100% + 0.5rem);
-    left: 0;
+    right: 0;
     background: var(--bg-primary);
     border: 1px solid var(--border-color);
     border-radius: 0.5rem;
     box-shadow: var(--shadow-lg);
-    min-width: 200px;
+    width: 200px;
     opacity: 0;
     visibility: hidden;
     transform: translateY(-10px);
@@ -301,15 +303,24 @@ header h1 {
 }
 
 .user-menu-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     padding: 0.75rem 1rem;
     background: var(--bg-tertiary);
     border-bottom: 1px solid var(--border-color);
+}
+
+.user-menu-label {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
 }
 
 .user-menu-name {
     font-weight: 600;
     color: var(--primary-text);
     font-size: 0.875rem;
+    overflow-wrap: anywhere;
 }
 
 .user-menu-divider {
@@ -336,6 +347,11 @@ header h1 {
 
 .user-menu-item:hover {
     background: var(--bg-tertiary);
+}
+
+/* The dropdown clips overflow, so draw the focus ring inside the item */
+.user-menu-item:focus-visible {
+    outline-offset: -2px;
 }
 
 .user-menu-item svg {
@@ -1710,25 +1726,9 @@ footer .version-info {
         grid-template-columns: 1fr;
     }
 
-    .user-menu {
-        top: 1rem;
-        left: 1rem;
-    }
-
-    .user-menu-trigger {
-        width: 2.25rem;
-        height: 2.25rem;
-        font-size: 1rem;
-    }
-
     .theme-toggle-fixed {
         top: 10px;
         right: 10px;
-    }
-
-    .user-menu-dropdown {
-        min-width: 180px;
-        left: 0;
     }
 
     /* Toast mobile styles */
@@ -1750,21 +1750,6 @@ footer .version-info {
     .theme-toggle-fixed {
         top: 8px;
         right: 8px;
-    }
-
-    .user-menu {
-        top: 8px;
-        left: 8px;
-    }
-
-    .user-menu-trigger {
-        width: 2rem;
-        height: 2rem;
-    }
-
-    .user-menu-trigger svg {
-        width: 18px;
-        height: 18px;
     }
 }
 
@@ -2159,22 +2144,6 @@ footer .version-info {
 /* ============================================
    Mobile / touch refinements
    ============================================ */
-
-/* Invisible 44px hit area (WCAG 2.5.5) without enlarging the visual circle */
-.user-menu-trigger {
-    position: relative;
-}
-
-.user-menu-trigger::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    min-width: 44px;
-    min-height: 44px;
-    border-radius: 50%;
-}
 
 @media (max-width: 768px), (pointer: coarse) {
     .btn-small {
@@ -2829,6 +2798,7 @@ footer a {
     .bundles-table tbody tr.bundle-file-row {
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         column-gap: 16px;
     }
 
@@ -2863,5 +2833,117 @@ footer a {
     .bundles-table td.bundle-member-name::after,
     .bundles-table td.bundle-file-gap {
         display: none;
+    }
+
+    /* The download button ends the second line, in the same place on every
+       file, at the wide-screen 32px size. Its tap area stays 44px. */
+    .bundles-table tr.bundle-file-row > td.actions-col {
+        margin-left: auto;
+    }
+
+    .bundles-table tr.bundle-file-row > td.actions-col::before {
+        display: none;
+    }
+
+    .bundles-table tr.bundle-file-row .btn-icon {
+        width: 32px;
+        height: 32px;
+        min-height: 0;
+    }
+
+    /* Anchored to the button's right edge so the tap area grows inward and
+       never makes the list scroll sideways */
+    .bundles-table tr.bundle-file-row .btn-icon::after {
+        content: '';
+        position: absolute;
+        top: 50%;
+        right: 0;
+        width: 44px;
+        height: 44px;
+        transform: translateY(-50%);
+    }
+}
+
+/* ============================================
+   Homepage top-right controls: account menu, Sign in / Dashboard link and
+   theme toggle in one row. It scrolls with the page rather than covering
+   content. The theme toggle is restyled only inside .header-controls,
+   because the login and error pages share its .theme-toggle-fixed rules.
+   ============================================ */
+.header-controls {
+    position: absolute;
+    top: 20px;
+    right: 20px;
+    z-index: var(--z-sticky);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.header-controls .theme-toggle-fixed {
+    position: relative;
+    top: auto;
+    right: auto;
+    left: auto;
+}
+
+.account-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 44px;
+    padding: 0 14px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    box-shadow: var(--shadow-sm);
+    transition: var(--transition);
+}
+
+.account-link:hover {
+    background: var(--bg-tertiary);
+    border-color: var(--text-secondary);
+}
+
+.account-link svg {
+    flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+    .header-controls {
+        top: 10px;
+        right: 10px;
+    }
+}
+
+@media (max-width: 600px) {
+    .account-link.is-dashboard {
+        width: 44px;
+        padding: 0;
+        justify-content: center;
+    }
+
+    .account-link.is-dashboard .account-link-label {
+        display: none;
+    }
+
+    /* Room above the logo for the row, reserved from first paint so the
+       page doesn't jump once sign-in state loads; released when only the
+       theme toggle is left. Only with JavaScript (theme-init.js adds .js):
+       without it the row is just the theme toggle. */
+    html.js body:not(.header-controls-minimal) .header-controls ~ .container > header {
+        padding-top: 48px;
+    }
+}
+
+@media (max-width: 480px) {
+    .header-controls {
+        top: 8px;
+        right: 8px;
     }
 }

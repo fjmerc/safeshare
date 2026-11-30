@@ -35,6 +35,24 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+### Added
+
+- The homepage has a Sign in button in its top-right corner. Once you're signed in it becomes a Dashboard button, with your account menu (who you're signed in as, and Logout) beside it. On phones the Dashboard button shows just its icon. Until now the only way in was the "Login to Dropoff" tab, which only appeared on sites that require an account to upload.
+
+### Changed
+
+- The account menu moved from the top-left corner to the top-right, next to the light/dark toggle, and now looks like the buttons beside it. Its Dashboard item is gone, since the new button replaces it.
+- The homepage's top-right buttons, light/dark toggle included, now scroll away with the page instead of covering content as you scroll.
+- The "Login to Dropoff" tab now reads "Sign in to upload".
+- In anonymous (Ghost) mode the homepage never invites visitors to sign in: there is no Sign in button, and the "Sign in to upload" tab is hidden even if `REQUIRE_AUTH_FOR_UPLOAD=true`. Behind Tor every visitor shares one failed-login lockout, so stray sign-in attempts would lock out real account holders. Account holders can still go to `/login` directly.
+- On phones and short landscape screens, the dashboard's header now scrolls away instead of staying pinned over your files, as the admin dashboard already did.
+
+### Fixed
+
+- On phones, the download button for each file in a bundle (My Bundles) is now the same compact size as on larger screens and sits in the same place on every row. It used to be oversized and shift sideways depending on each file's size and download count.
+- Logging out on the homepage after your session had already expired now signs the page out. It used to leave you looking signed in. Other logout failures now show an error instead of doing nothing.
+- Going back to the homepage with the browser's Back button after logging out elsewhere now shows you as signed out.
+
 ## [1.25.1] - 2026-11-12
 
 ### Fixed
