@@ -35,6 +35,8 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-11-30
+
 ### Added
 
 - The homepage has a Sign in button in its top-right corner. Once you're signed in it becomes a Dashboard button, with your account menu (who you're signed in as, and Logout) beside it. On phones the Dashboard button shows just its icon. Until now the only way in was the "Login to Dropoff" tab, which only appeared on sites that require an account to upload.
@@ -46,6 +48,7 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 - The "Login to Dropoff" tab now reads "Sign in to upload".
 - In anonymous (Ghost) mode the homepage never invites visitors to sign in: there is no Sign in button, and the "Sign in to upload" tab is hidden even if `REQUIRE_AUTH_FOR_UPLOAD=true`. Behind Tor every visitor shares one failed-login lockout, so stray sign-in attempts would lock out real account holders. Account holders can still go to `/login` directly.
 - On phones and short landscape screens, the dashboard's header now scrolls away instead of staying pinned over your files, as the admin dashboard already did.
+- Updated dependencies, including the SQLite driver (modernc.org/sqlite 1.63.0), golang.org/x/net 0.63.0, pgx 5.13.0 and the AWS SDK.
 
 ### Fixed
 
