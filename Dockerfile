@@ -42,7 +42,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -a -trimpath -buildvcs=
 
 # Runtime stage
 # Pin Alpine version for reproducible builds
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Install runtime dependencies
 # tzdata is required for Go to properly handle TZ environment variable
