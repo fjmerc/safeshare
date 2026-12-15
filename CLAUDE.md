@@ -335,7 +335,7 @@ docker-compose -f docker-compose.postgres-test.yml down -v
 
 ### Cloudflare CDN Cache Purge - CRITICAL FOR UI CHANGES
 
-**CRITICAL**: SafeShare is deployed behind Cloudflare CDN (share.mercitlabs.com). After ANY frontend deployment, you MUST purge the Cloudflare cache.
+**CRITICAL**: SafeShare is deployed behind Cloudflare CDN (your deployment's domain, e.g. share.example.com). After ANY frontend deployment, you MUST purge the Cloudflare cache.
 
 **Why this matters:**
 - Users will see STALE versions even after Docker container is updated
@@ -347,14 +347,14 @@ docker-compose -f docker-compose.postgres-test.yml down -v
 - When users report not seeing recent changes
 
 **How to purge cache (Manual):**
-1. Log into Cloudflare Dashboard (mercitlabs.com account)
-2. Navigate to: **mercitlabs.com** → **Caching** → **Configuration**
+1. Log into the Cloudflare Dashboard for your zone
+2. Navigate to: **your zone** → **Caching** → **Configuration**
 3. Click **"Purge Cache"** → **"Custom Purge"**
-4. Enter URLs: `https://share.mercitlabs.com/assets/*.js`, etc.
+4. Enter URLs: `https://share.example.com/assets/*.js`, etc.
 
 **Verification:**
 ```bash
-curl -sI https://share.mercitlabs.com/assets/app.js | grep cf-cache-status
+curl -sI https://share.example.com/assets/app.js | grep cf-cache-status
 # Expected after purge: cf-cache-status: MISS
 ```
 
