@@ -35,6 +35,17 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.26.2] - 2026-12-15
+
+### Security
+
+- Built with Go 1.27.5, which fixes six standard-library vulnerabilities reachable from SafeShare (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052) in `net/http`, `net/http/internal/http2`, `mime/multipart` and `encoding/json`. Most let a crafted request make the server use excessive CPU or memory.
+
+### Changed
+
+- The web UI footer no longer links to the source repository.
+- Dependency updates: go-oidc 3.22.0, modernc.org/sqlite 1.64.0, AWS SDK group, Alpine 3.25 base image, and GitHub Actions bumps.
+
 ## [1.26.1] - 2026-11-30
 
 ### Fixed
