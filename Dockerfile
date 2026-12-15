@@ -3,7 +3,7 @@
 # (GOARCH below), so a multi-platform build doesn't compile Go under
 # emulation. Go gives the same binary whichever machine compiles it, which
 # scripts/verify-image.sh checks.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
 ARG TARGETARCH
 
 WORKDIR /build
@@ -42,7 +42,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -a -trimpath -buildvcs=
 
 # Runtime stage
 # Pin Alpine version for reproducible builds
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Install runtime dependencies
 # tzdata is required for Go to properly handle TZ environment variable
