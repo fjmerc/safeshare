@@ -35,6 +35,17 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.26.3] - 2026-12-20
+
+### Fixed
+
+- Sharing several photos or files at once to the installed app from a phone's share sheet now brings all of them onto the upload page as one bundle link. Before, only the first file arrived. A share keeps at most 100 files and says how many were left out.
+- If the app can't save a share (for example, when the phone is low on storage), it now removes any files it had already saved and shows an error, instead of leaving them in the app's storage.
+
+### Security
+
+- The check that turns away share uploads posted by other websites now works. It read a header that the browser hides from the app, so it never blocked anything. Nothing ever uploaded without the user pressing Upload.
+
 ## [1.26.2] - 2026-12-15
 
 ### Security
