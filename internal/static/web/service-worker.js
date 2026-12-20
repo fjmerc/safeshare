@@ -2,12 +2,30 @@
 // Enables PWA functionality: cache-first static assets, network-first pages
 // with an offline fallback, and the Web Share Target handler
 
-const CACHE_VERSION = 'safeshare-v105';
+const CACHE_VERSION = 'safeshare-v106';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 // Web Share Target cache - unversioned so page JS can always find it
 // Must match SHARE_TARGET_CACHE in app.js
 const SHARE_TARGET_CACHE = 'safeshare-share-target';
+// Most files kept from one share: the highest MAX_FILES_PER_BUNDLE the server
+// accepts. Must match MAX_SHARED_FILES in app.js
+const MAX_SHARED_FILES = 100;
+
+// True when a request came from a page on another website. An empty referrer
+// (the OS share sheet) or a non-web one is not treated as cross-site.
+function isCrossSiteReferrer(referrer) {
+  if (!referrer) return false;
+  let ref;
+  try {
+    ref = new URL(referrer);
+  } catch (e) {
+    return true;
+  }
+  if (ref.protocol !== 'http:' && ref.protocol !== 'https:') return false;
+  return ref.origin !== self.location.origin;
+}
+
 // Shown when a page can't be reached and there is no cached copy to fall back on
 const OFFLINE_PAGE = '/assets/offline.html';
 
@@ -96,40 +114,46 @@ self.addEventListener('fetch', (event) => {
 
   // Handle Web Share Target API - intercept POST from OS share sheet
   if (request.method === 'POST' && url.searchParams.has('share-target')) {
-    // Block cross-origin form submissions (OS share sheet typically has no Referer)
-    const referer = request.headers.get('Referer');
-    if (referer) {
-      try {
-        const refererUrl = new URL(referer);
-        if (refererUrl.origin !== self.location.origin) {
-          event.respondWith(Response.redirect('/', 303));
-          return;
-        }
-      } catch (e) {
-        event.respondWith(Response.redirect('/', 303));
-        return;
-      }
+    // Turn away form posts from other websites. The OS share sheet sends no
+    // referrer. A service worker can't read the Referer header, so this uses
+    // request.referrer. A site that sends no referrer still gets through, so
+    // this can't be the only guard: shared files are only selected, and
+    // nothing uploads until the user presses Upload.
+    if (isCrossSiteReferrer(request.referrer)) {
+      event.respondWith(Response.redirect('/', 303));
+      return;
     }
 
     event.respondWith(
       request.formData().then((formData) => {
-        const file = formData.get('file');
-        if (!file) {
+        // Sharing several items from the OS sends them all under the same
+        // field name, so take every one, not just the first.
+        const shared = formData.getAll('file').filter((f) => f instanceof File);
+        if (shared.length === 0) {
           return Response.redirect('/', 303);
         }
-        // Cache the shared file so the page can retrieve it
-        return caches.open(SHARE_TARGET_CACHE).then((cache) => {
-          return cache.put('shared-file', new Response(file, {
-            headers: {
-              'Content-Type': file.type,
-              'X-Share-Filename': encodeURIComponent(file.name)
-            }
-          }));
-        }).then(() => {
-          return Response.redirect('/?share-target', 303);
-        });
+        // Keep at most as many as one link can ever hold, so a flood of tiny
+        // files can't freeze the page. The page says how many were left out.
+        const files = shared.slice(0, MAX_SHARED_FILES);
+        // Cache the shared files so the page can retrieve them. Start from an
+        // empty cache so files left by an earlier, unfinished share don't mix in.
+        return caches.delete(SHARE_TARGET_CACHE)
+          .then(() => caches.open(SHARE_TARGET_CACHE))
+          .then((cache) => Promise.all(files.map((file, i) =>
+            cache.put(`shared-file-${i}`, new Response(file, {
+              headers: {
+                'Content-Type': file.type || 'application/octet-stream',
+                'X-Share-Filename': encodeURIComponent(file.name),
+                'X-Share-Total': String(shared.length)
+              }
+            }))
+          )))
+          .then(() => Response.redirect('/?share-target', 303));
       }).catch(() => {
-        return Response.redirect('/', 303);
+        // A failed write (e.g. storage full) may have saved some of the files.
+        // Remove them: shared files must not stay on the device.
+        return caches.delete(SHARE_TARGET_CACHE).catch(() => {})
+          .then(() => Response.redirect('/?share-target-failed', 303));
       })
     );
     return;

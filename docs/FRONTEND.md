@@ -41,7 +41,7 @@ Since v1.11.1 the upload page no longer shows a pop-up with saved claim codes.
 - **Accessibility**: labelled form fields, visible focus outlines, arrow-key navigation in tab lists, WCAG AA contrast in both themes, and 44px minimum touch targets
 - **Accessible dialogs** (`dialogs.js`): any modal becoming visible is marked `role="dialog"` / `aria-modal`, labelled by its heading, receives focus, traps Tab, closes on Escape (unless it has no close button or sets `data-modal-no-escape`), and returns focus when closed
 - **Accessible toasts** (`toast.js`): `showToast(message, type, duration)` messages are also announced through ARIA live regions (errors and warnings immediately)
-- **Installable PWA**: `manifest.json` and `service-worker.js` (see Service Worker below), including a Web Share Target for sharing files from the OS share sheet
+- **Installable PWA**: `manifest.json` and `service-worker.js` (see Service Worker below), including a Web Share Target for sharing files from the OS share sheet (share several at once and they upload as one bundle link, up to the bundle limit; the service worker holds the shared files only until the page picks them up)
 
 ## Admin Dashboard
 
