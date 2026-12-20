@@ -1005,9 +1005,17 @@
     // Handle file received via Web Share Target API
     // Must match SHARE_TARGET_CACHE in service-worker.js
     const SHARE_TARGET_CACHE = 'safeshare-share-target';
+    // Must match MAX_SHARED_FILES in service-worker.js
+    const MAX_SHARED_FILES = 100;
 
     async function handleShareTarget() {
         const params = new URLSearchParams(window.location.search);
+        if (params.has('share-target-failed')) {
+            // The service worker could not save the shared files (and removed any it had saved).
+            window.history.replaceState(null, '', '/');
+            showToast('Could not receive the shared files. Your device may be low on storage.', 'error', 5000);
+            return;
+        }
         if (!params.has('share-target')) return;
 
         // Clean up the URL
@@ -1025,31 +1033,41 @@
         }
 
         try {
+            // The service worker stores shared files as shared-file-0, -1, ... in share order.
             const cache = await caches.open(SHARE_TARGET_CACHE);
-            const response = await cache.match('shared-file');
-            if (!response) {
-                await caches.delete(SHARE_TARGET_CACHE).catch(() => {});
-                showToast('Could not retrieve shared file. Please try again.', 'error', 4000);
+            const files = [];
+            let sharedTotal = 0;
+            for (let i = 0; i < MAX_SHARED_FILES; i++) {
+                const response = await cache.match(`shared-file-${i}`);
+                if (!response) break;
+                sharedTotal = parseInt(response.headers.get('X-Share-Total'), 10) || 0;
+
+                let filename = `shared-file-${i + 1}`;
+                try {
+                    filename = decodeURIComponent(response.headers.get('X-Share-Filename') || filename);
+                } catch (e) {
+                    console.warn('[ShareTarget] Failed to decode filename, using fallback');
+                }
+                const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
+                const blob = await response.blob();
+                files.push(new File([blob], filename, { type: contentType }));
+            }
+
+            // Clean up cache immediately after reading
+            await caches.delete(SHARE_TARGET_CACHE);
+
+            if (files.length === 0) {
+                showToast('Could not retrieve the shared files. Please try again.', 'error', 4000);
                 return;
             }
 
-            let filename = 'shared-file';
-            try {
-                filename = decodeURIComponent(response.headers.get('X-Share-Filename') || 'shared-file');
-            } catch (e) {
-                console.warn('[ShareTarget] Failed to decode filename, using fallback');
+            if (sharedTotal > files.length) {
+                showToast(`Only the first ${files.length} of ${sharedTotal} shared files were kept.`, 'warning', 6000);
             }
-            const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
-            const blob = await response.blob();
 
-            // Clean up cache immediately after reading
-            await cache.delete('shared-file');
-            await caches.delete(SHARE_TARGET_CACHE);
-
-            const file = new File([blob], filename, { type: contentType });
-
-            // Validate file size before proceeding
-            if (file.size > maxFileSizeBytes) {
+            // One file: check the size here. Several: the bundle view lists any file
+            // over the limit (and a count over the bundle limit) and blocks the upload.
+            if (files.length === 1 && files[0].size > maxFileSizeBytes) {
                 showToast(`Shared file is too large. Maximum size is ${formatFileSize(maxFileSizeBytes)}`, 'error', 5000);
                 return;
             }
@@ -1058,9 +1076,9 @@
             const dropoffBtn = document.querySelector('.tab-button[data-tab="dropoff"]');
             if (dropoffBtn) dropoffBtn.click();
 
-            // Set the file and prepare for upload
-            selectedFile = file;
-            await prepareFile(file);
+            // Same path as picking files or dropping them: one file uploads
+            // as usual, several become one bundle link.
+            selectFiles(files);
         } catch (error) {
             await caches.delete(SHARE_TARGET_CACHE).catch(() => {});
             console.error('[ShareTarget] Failed to handle shared file:', error);
