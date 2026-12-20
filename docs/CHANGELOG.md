@@ -35,6 +35,8 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.26.3] - 2026-12-20
+
 ### Fixed
 
 - Sharing several photos or files at once to the installed app from a phone's share sheet now brings all of them onto the upload page as one bundle link. Before, only the first file arrived. A share keeps at most 100 files and says how many were left out.
