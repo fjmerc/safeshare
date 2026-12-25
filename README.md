@@ -88,7 +88,7 @@ chmod +x safeshare-linux-amd64
 
 ## What You Get
 
-- **Drag-and-drop uploads** with automatic expiration and download limits
+- **Drag-and-drop and paste uploads** with automatic expiration and download limits
 - **Password-protected files** for sensitive shares
 - **QR code generation** for easy mobile sharing
 - **Several files, one link**: a bundle shares a set of files under one link and QR code, and Save all saves every file with one button

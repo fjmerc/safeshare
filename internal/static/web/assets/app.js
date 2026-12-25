@@ -332,6 +332,7 @@
         uploadBlocked = true;
         uploadButton.disabled = true;
         uploadButton.setAttribute('aria-disabled', 'true');
+        dropZone.querySelector('.paste-hint')?.classList.add('hidden');
         const msg = document.getElementById('e2eUnsupportedMsg');
         if (msg) {
             if (text) msg.textContent = text;
@@ -614,6 +615,9 @@
         dropZone.addEventListener('dragover', handleDragOver);
         dropZone.addEventListener('dragleave', handleDragLeave);
         dropZone.addEventListener('drop', handleDrop);
+        document.addEventListener('paste', handlePaste);
+        const pasteHint = dropZone.querySelector('.paste-hint');
+        if (pasteHint && /Mac/.test(navigator.platform)) pasteHint.textContent = 'or paste with ⌘V';
 
         // Dropoff Tab - File input
         fileInput.addEventListener('change', handleFileSelect);
@@ -908,9 +912,37 @@
         selectFiles(e.dataTransfer.files);
     }
 
+    // Ctrl+V on the upload form selects the clipboard's files, replacing any selection
+    function handlePaste(e) {
+        const files = Array.from(e.clipboardData?.files || []);
+        if (files.length === 0 || uploadBlocked) return;
+        if (isTextField(e.target) || isTextField(document.activeElement)) return;
+        if (dropZone.getClientRects().length === 0 || dropZone.classList.contains('disabled')) return;
+        const dialogs = document.querySelectorAll('.modal, .share-modal, .e2e-decrypt-overlay');
+        if (Array.from(dialogs).some((dialog) => dialog.getClientRects().length > 0)) return;
+
+        e.preventDefault();
+        // Browsers call every pasted screenshot image.png. No time in the new
+        // name: Ghost mode avoids revealing times.
+        const pasted = files.map((file) => file.name === 'image.png'
+            ? new File([file], 'pasted-image.png', { type: file.type, lastModified: file.lastModified })
+            : file);
+        selectFiles(pasted);
+        showToast(pasted.length === 1 ? `Pasted ${pasted[0].name}` : `Pasted ${pasted.length} files`, 'info', 3000);
+    }
+
+    const NON_TYPING_INPUTS = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'];
+
+    function isTextField(el) {
+        if (!el) return false;
+        if (el.tagName === 'INPUT') return !NON_TYPING_INPUTS.includes(el.type);
+        return el.tagName === 'TEXTAREA' || el.isContentEditable === true;
+    }
+
     // Handle file select
     function handleFileSelect(e) {
         selectFiles(e.target.files);
+        e.target.value = ''; // or choosing the same file again fires no change event
     }
 
     // One file: the usual single-file upload. Several: one bundle.
