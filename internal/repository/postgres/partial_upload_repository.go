@@ -112,9 +112,9 @@ func (r *PartialUploadRepository) CreateWithQuotaCheck(ctx context.Context, uplo
 	}
 
 	return withRetryNoReturn(ctx, 3, func() error {
-		tx, err := r.pool.BeginTx(ctx, TxOptions())
+		tx, err := beginQuotaTx(ctx, r.pool)
 		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
+			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }() // Safe to ignore: no-op after commit
 
@@ -291,9 +291,10 @@ func (r *PartialUploadRepository) RenewReservation(ctx context.Context, uploadID
 	}
 
 	return withRetryNoReturn(ctx, 3, func() error {
-		tx, err := r.pool.BeginTx(ctx, TxOptions())
+		// The quota lock comes before the row lock below.
+		tx, err := beginQuotaTx(ctx, r.pool)
 		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
+			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }() // Safe to ignore: no-op after commit
 

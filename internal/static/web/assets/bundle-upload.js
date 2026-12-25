@@ -55,6 +55,8 @@
                 reject(err);
             });
             xhr.addEventListener('error', () => reject(new Error('Upload failed: network error')));
+            // Only has an effect if nothing above settled it (an unreadable 201)
+            xhr.addEventListener('loadend', () => reject(new Error('Upload failed')));
             xhr.open('POST', '/api/upload');
             xhr.setRequestHeader('X-Bundle-Upload-Token', member.token);
             if (clientEncrypted) xhr.setRequestHeader('X-SafeShare-Client-Encrypted', 'true');
@@ -69,7 +71,7 @@
             bundle: member
         });
         let failure = null;
-        uploader.on('progress', (d) => onProgress(d.percentage / 100));
+        uploader.on('progress', (d) => onProgress(d.totalBytes ? d.uploadedBytes / d.totalBytes : d.percentage / 100));
         uploader.on('error', (d) => {
             failure = new Error(d.error || 'Upload failed');
             failure.code = d.code || '';
@@ -102,7 +104,9 @@
      * @param {Object} opts.serverConfig - /api/config
      * @param {number} opts.maxFileSizeBytes
      * @param {function(ArrayBuffer): Promise<ArrayBuffer>} [opts.prepare] - metadata removal before encryption
-     * @param {function({index: number, count: number, fraction: number, stage: string, name: string})} [opts.onProgress]
+     * @param {function({loadedBytes: number, totalBytes: number, filesDone: number, fileCount: number, stage: string})} [opts.onProgress]
+     *   Bytes are of the original files, across the whole bundle; loadedBytes never drops.
+     *   stage: 'preparing' (encrypting a file) or 'uploading'.
      * @returns {Promise<{bundle: Object, key: string|null, files: Array<{name: string, size: number}>}>}
      * @throws {Error} with .file (the file that failed, if any) and .code
      */
@@ -111,6 +115,22 @@
         const e2e = opts.e2e || {};
         const report = opts.onProgress || function () {};
         const settings = opts.settings || {};
+
+        const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+        const fractions = files.map(() => 0);
+        let filesDone = 0;
+        const notify = (stage) => report({
+            loadedBytes: files.reduce((sum, f, i) => sum + fractions[i] * f.size, 0),
+            totalBytes: totalBytes,
+            filesDone: filesDone,
+            fileCount: files.length,
+            stage: stage
+        });
+        // Keeps each file's highest fraction, as a retry can report a lower one
+        const sent = (i, fraction) => {
+            fractions[i] = Math.max(fractions[i], Math.min(1, fraction) || 0);
+            notify('uploading');
+        };
 
         const createBody = { file_count: files.length, client_encrypted: !!e2e.enabled };
         if (settings.expiresInHours >= 0) createBody.expires_in_hours = settings.expiresInHours;
@@ -141,12 +161,10 @@
                 const file = files[i];
                 current = file;
                 const member = { id: draft.bundle_id, position: i, token: draft.upload_token };
-                const progress = (stage) => (fraction) => report({ index: i, count: files.length, fraction: fraction, stage: stage, name: file.name });
-
                 let toUpload = file;
                 let size = file.size;
                 if (e2e.enabled) {
-                    progress('preparing')(0);
+                    notify('preparing');
                     let plain = await file.arrayBuffer();
                     if (opts.prepare) plain = await opts.prepare(plain);
                     size = plain.byteLength;
@@ -162,8 +180,10 @@
 
                 const chunked = opts.serverConfig.chunked_upload_enabled && toUpload.size >= opts.serverConfig.chunked_upload_threshold;
                 const upload = chunked ? uploadChunked : uploadDirect;
-                await upload(toUpload, member, !!e2e.enabled, progress('uploading'));
-                progress('uploading')(1);
+                sent(i, 0);
+                await upload(toUpload, member, !!e2e.enabled, (fraction) => sent(i, fraction));
+                filesDone++;
+                sent(i, 1);
                 uploaded.push({ name: file.name, size: size });
             }
             current = null;

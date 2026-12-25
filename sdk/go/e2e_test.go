@@ -350,6 +350,11 @@ func TestSafeFilename(t *testing.T) {
 		"bad�name":               "badname",
 		"naïve 日本語.txt":          "naïve 日本語.txt",
 		strings.Repeat("é", 200): strings.Repeat("é", 127),
+
+		strings.Repeat("a", 300) + ".txt":        strings.Repeat("a", 251) + ".txt",
+		"CON." + strings.Repeat("a", 251):        "_CON." + strings.Repeat("a", 250),
+		"CON" + strings.Repeat(" ", 260) + "x":   "_CON",
+		"CON" + strings.Repeat(" ", 260) + ".gz": "_CON.gz",
 	}
 	for in, want := range cases {
 		if got := SafeFilename(in, "fallback"); got != want {

@@ -947,12 +947,19 @@ header h1 {
     color: var(--on-accent);
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--primary-hover);
 }
 
 .btn-primary:disabled {
     opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Looks the same, but can hold the focus: opacity would fade the focus ring too */
+.btn-primary[aria-disabled="true"] {
+    background: color-mix(in srgb, var(--primary-color) 50%, var(--card-bg));
+    color: color-mix(in srgb, var(--on-accent) 50%, var(--card-bg));
     cursor: not-allowed;
 }
 
@@ -2425,9 +2432,14 @@ footer a {
     border-radius: 6px;
 }
 
-.bundle-file-remove:hover,
+.bundle-file-remove:hover:not(:disabled),
 .bundle-file-remove:focus-visible {
     background: rgba(127, 127, 127, 0.15);
+}
+
+.bundle-file-remove:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
 }
 
 .bundle-limit-message {
@@ -2451,6 +2463,25 @@ footer a {
     list-style: none;
     margin: 0 0 1rem;
     padding: 0;
+}
+
+/* Up to 100 files: the list scrolls so the buttons below stay in reach. The
+   side padding leaves room for the focus ring of the buttons inside. */
+.bundle-file-list,
+.bundle-files-info,
+.bundle-receive-list {
+    max-height: 320px;
+    overflow-y: auto;
+    margin-left: -4px;
+    margin-right: -4px;
+    padding: 0 4px;
+    scroll-padding: 8px;
+}
+
+/* At 320px these rows would end right at the edge; a cut-off row shows there is more */
+.bundle-file-list,
+.bundle-files-info {
+    max-height: 304px;
 }
 
 .bundle-receive-list li {
@@ -2529,9 +2560,47 @@ footer a {
 }
 
 /* My Bundles: the My Uploads table (.files-table) with a row per bundle and,
-   under it, a row per file that the bundle's toggle shows or hides. */
-.bundles-table tr.bundle-file-row[hidden] {
+   under it, a row the bundle's toggle shows or hides. That row holds a
+   scrolling area with a table of the bundle's files, whose columns line up
+   with the main table's. */
+.bundles-table tr.bundle-files-row[hidden] {
     display: none !important;
+}
+
+.bundles-table td.bundle-files-cell {
+    padding: 0;
+    border: 0;
+}
+
+.bundle-files-scroll {
+    position: relative;
+    z-index: 0;
+    max-height: 320px;
+    overflow-y: auto;
+    contain: inline-size; /* must not widen the main table's columns */
+}
+
+/* Inside the area, or the table's own overflow would cut it off */
+.bundle-files-scroll:focus-visible {
+    outline-offset: -2px;
+}
+
+/* Below the area's focus ring, which its positioned cells would cover */
+.bundle-files-table {
+    position: relative;
+    z-index: -1;
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-weight: 400; /* on phones the cell around it is a bold card title */
+}
+
+/* Sets the column widths and names the columns, but takes no room */
+.bundles-table .bundle-files-table thead tr > * {
+    height: 0;
+    padding: 0;
+    border: 0;
+    line-height: 0;
 }
 
 .bundle-name {
@@ -2681,6 +2750,16 @@ footer a {
     .bundles-table td.bundle-member-name .file-name-text {
         max-width: 100px;
     }
+
+    /* The main table sizes to its content here; about match its first and
+       last columns */
+    .bundle-files-table th:first-child {
+        width: 28%;
+    }
+
+    .bundle-files-table th:last-child {
+        width: 16%;
+    }
 }
 
 /* The phone toggle only shows on phones (see below). */
@@ -2778,6 +2857,25 @@ footer a {
 
     .bundles-table td.bundle-toggle-cell::before {
         display: none;
+    }
+
+    .bundles-table tbody tr.bundle-files-row {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+    }
+
+    /* The area cuts off what crosses its edge: keep the download buttons and
+       their focus rings, and the scroll bar, clear of each other */
+    .bundle-files-scroll {
+        padding-right: 8px;
+    }
+
+    .bundles-table td.bundle-files-cell,
+    .bundle-files-table,
+    .bundle-files-table tbody {
+        display: block;
     }
 
     /* Files hang under their card as a compact list. */

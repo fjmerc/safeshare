@@ -36,6 +36,7 @@ type Client struct {
 	apiToken    string
 	httpClient  *http.Client
 	configCache *PublicConfig
+	transfers   *transfers // set by forBundle
 }
 
 // NewClient creates a new SafeShare client with the given configuration.
@@ -86,6 +87,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		TLSHandshakeTimeout: 30 * time.Second, // generous for Tor circuits
+		MaxIdleConnsPerHost: bundleWorkers,    // so parallel bundle files reuse connections
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: cfg.InsecureSkipVerify,
 		},
@@ -276,6 +278,15 @@ func (c *Client) requestWithPassword(ctx context.Context, method, path string, b
 
 // doRequest is requestWithPassword plus extra request headers.
 func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader, contentType, password string, extra http.Header) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, body, contentType, password, extra)
+	if err != nil {
+		return nil, err
+	}
+	return c.sendRequest(req)
+}
+
+// newRequest builds the request that doRequest sends.
+func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader, contentType, password string, extra http.Header) (*http.Request, error) {
 	reqURL := c.baseURL + path
 
 	req, err := http.NewRequestWithContext(ctx, method, reqURL, body)
@@ -302,6 +313,11 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body io.Rea
 		req.Header.Set("X-File-Password", password)
 	}
 
+	return req, nil
+}
+
+// sendRequest sends a request built by newRequest.
+func (c *Client) sendRequest(req *http.Request) (*http.Response, error) {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("executing request: %w", err)
@@ -309,6 +325,11 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body io.Rea
 
 	return resp, nil
 }
+
+// maxJSONResponse is the most a successful JSON response may take. The largest
+// real one, a page of 100 bundles of 100 files, stays under 17 MB (a variable
+// so tests can lower it).
+var maxJSONResponse int64 = 32 << 20
 
 // handleResponse checks for errors and decodes JSON response.
 func handleResponse(resp *http.Response, target interface{}) error {
@@ -335,7 +356,11 @@ func handleResponse(resp *http.Response, target interface{}) error {
 	}
 
 	if target != nil {
-		if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+		body := &io.LimitedReader{R: resp.Body, N: maxJSONResponse}
+		if err := json.NewDecoder(body).Decode(target); err != nil {
+			if body.N <= 0 {
+				return fmt.Errorf("decoding response: it is larger than the limit of %d bytes", maxJSONResponse)
+			}
 			return fmt.Errorf("decoding response: %w", err)
 		}
 	}

@@ -41,7 +41,9 @@ give the claim code and put the key in the SAFESHARE_KEY environment variable.
 A bundle link (https://host/#/bundle/CODE, with /key/KEY when encrypted)
 downloads every file of the bundle into a directory: the destination, by
 default the bundle code. Encrypted bundles are checked against their file
-list; if anything differs, nothing is saved.
+list; if anything differs, nothing is saved. If the download fails or is
+interrupted, nothing is saved either, but the files already requested may have
+used up one of their downloads.
 
 Files sent with a server's drop page (/drop) are encrypted to the recipient's
 age key. Give the key file with --identity: the drop is decrypted and its

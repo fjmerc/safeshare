@@ -4,31 +4,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Development Guidelines
 
-### Sequential Thinking - REQUIRED FOR ALL TASKS
-
-**CRITICAL**: Always use sequential thinking (via `mcp__sequential-thinking__sequentialthinking` tool) when analyzing problems, making decisions, or executing multi-step tasks.
-
-**When to use sequential thinking:**
-- Analyzing code or architecture
-- Planning changes or implementations
-- Debugging issues
-- Making decisions about approach
-- Understanding user requirements
-- Evaluating tradeoffs
-- ANY complex task that requires reasoning
-
-**Why this matters:**
-- Provides transparent reasoning process
-- Catches errors before execution
-- Allows for mid-course corrections
-- Documents decision-making for the user
-
-**Usage:**
-- Use sequential thinking at the START of each task
-- Break down the problem into steps
-- Verify assumptions before acting
-- Adjust approach if initial thinking reveals issues
-
 ### File Operations - REQUIRED TOOL USAGE
 
 **CRITICAL**: Always use the filesystem MCP tools for file operations instead of the built-in Read/Write/Edit tools.

@@ -7,12 +7,17 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -93,9 +98,31 @@ type apiBundleResponse struct {
 
 // UploadBundle uploads several files as one bundle: one code and one link
 // for all of them. opts applies to the whole bundle (expiry, per-file
-// download limit, password, encryption); opts.OnProgress reports each file
-// in turn. If any file fails, the draft is deleted and a *BundleUploadError
-// says which file; no link is returned.
+// download limit, password, encryption). Up to four files are sent at once,
+// each with four times the client's request timeout. If the server is too busy
+// to put a large file together (429 or 503 with a Retry-After of 1 to 10
+// seconds), it is asked again after that long, up to 3 times. While another
+// file of the bundle is being sent, retries don't count but come less often:
+// each time one finishes being sent, the server is asked again for the file
+// that has waited longest, once its Retry-After is over. It is also asked for
+// one waiting file after 30 seconds, then after twice as long each time, up to
+// 10 minutes; this doesn't start over. After progress by another file the count
+// starts again.
+//
+// Encrypted files are held in memory while they are sent, and one below the
+// server's chunk threshold is held twice. Plain files below that threshold are
+// held once. All these wait their turn so that together they take at most
+// about 512 MB; one that needs more than that is sent on its own. The process
+// itself can use more, until Go frees the memory of finished files. Bigger
+// plain files are read a chunk at a time.
+//
+// opts.OnProgress reports the bundle as a whole: BytesUploaded and TotalBytes
+// are sums over all the files, and the chunk fields stay 0. Calls are made one
+// at a time but on other goroutines, so a panic in OnProgress can't be
+// recovered around UploadBundle.
+//
+// If any file fails, the others are stopped, the draft is deleted and a
+// *BundleUploadError says which file; no link is returned.
 func (c *Client) UploadBundle(ctx context.Context, paths []string, opts *UploadOptions) (*BundleResult, error) {
 	if opts == nil {
 		opts = &UploadOptions{}
@@ -172,39 +199,84 @@ func (c *Client) UploadBundle(ctx context.Context, paths []string, opts *UploadO
 		return nil, &BundleUploadError{Path: paths[i], Position: i, Err: err}
 	}
 
-	manifest := &BundleManifest{V: 1}
-	result := &BundleResult{BundleCode: draft.BundleCode, Encrypted: encrypt, EncryptionKey: key, PasswordProtected: opts.Password != ""}
+	manifest := &BundleManifest{V: 1, Files: make([]ManifestFile, len(files))}
+	result := &BundleResult{BundleCode: draft.BundleCode, Encrypted: encrypt, EncryptionKey: key, PasswordProtected: opts.Password != "",
+		Files: make([]BundleFile, len(files))}
+	sizes := make([]int64, len(files))
 	for i, f := range files {
+		result.Files[i] = BundleFile{Position: i, Name: f.name, Size: f.size}
+		sizes[i] = f.size
+	}
+	var progress *bundleProgress
+	if opts.OnProgress != nil {
+		progress = newBundleProgress(sizes, opts.OnProgress)
+	}
+
+	sender := c.forBundle() // copies the config fetched above
+	budget := newByteBudget(bundleMemoryCap)
+	var sealing sync.Mutex // files are encrypted one at a time
+
+	seal := func(ctx context.Context, i int, fileOpts *UploadOptions) (*sealedUpload, error) {
+		f := files[i]
+		sealing.Lock()
+		defer sealing.Unlock()
+		if err := ctx.Err(); err != nil { // stopped while waiting for the others
+			return nil, err
+		}
+		sealed, err := sealForUpload(f.path, f.name, f.size, cfg, fileOpts)
+		if err != nil {
+			return nil, err
+		}
+		manifest.Files[i] = ManifestFile{Position: i, Name: f.name, Size: f.size, SHA256: sealed.sha256}
+		return sealed, nil
+	}
+
+	failed, err := runBundle(ctx, len(files), func(ctx context.Context, i int) error {
 		m := *member
 		m.position = i
 		fileOpts := *opts
 		fileOpts.member, fileOpts.bundleKey = &m, key
+		if progress != nil {
+			fileOpts.OnProgress = progress.file(i)
+		}
 
-		if encrypt {
-			sum, err := hashFile(f.path)
+		f := files[i]
+		src := fileSource(f.path, f.name, f.size)
+		switch {
+		case encrypt:
+			release, err := budget.acquire(ctx, sealedMemory(f.size, cfg.ChunkUploadThreshold))
 			if err != nil {
-				return fail(i, err)
+				return err
 			}
-			manifest.Files = append(manifest.Files, ManifestFile{Position: i, Name: f.name, Size: f.size, SHA256: sum})
-			_, err = c.uploadEncrypted(ctx, f.path, f.name, f.size, cfg, &fileOpts)
+			defer release()
+			sealed, err := seal(ctx, i, &fileOpts)
 			if err != nil {
-				return fail(i, err)
+				return err
 			}
-		} else {
-			src := fileSource(f.path, f.name, f.size)
-			if f.size >= cfg.ChunkUploadThreshold {
-				_, err = c.uploadChunked(ctx, src, &fileOpts, false)
-			} else {
-				_, err = c.uploadSimple(ctx, src, &fileOpts, false)
+			if _, err := sender.sendSealed(ctx, sealed, cfg, &fileOpts); err != nil {
+				return err
 			}
+		case f.size < cfg.ChunkUploadThreshold:
+			release, err := budget.acquire(ctx, plainMemory(f.size))
 			if err != nil {
-				return fail(i, err)
+				return err
+			}
+			defer release()
+			if _, err := sender.uploadSimple(ctx, src, &fileOpts, false); err != nil {
+				return err
+			}
+		default:
+			if _, err := sender.uploadChunked(ctx, src, &fileOpts, false); err != nil {
+				return err
 			}
 		}
-		if err := ctx.Err(); err != nil {
-			return fail(i, err)
+		if progress != nil {
+			progress.done(i)
 		}
-		result.Files = append(result.Files, BundleFile{Position: i, Name: f.name, Size: f.size})
+		return nil
+	})
+	if err != nil {
+		return fail(failed, err)
 	}
 
 	publishBody := map[string]string{}
@@ -232,6 +304,80 @@ func (c *Client) UploadBundle(ctx context.Context, paths []string, opts *UploadO
 	return result, nil
 }
 
+// sealedMemory is about how much memory encrypting and sending a file of this
+// size takes: the file with its padding (at most an eighth more) and framing.
+// A file below the chunk threshold may be sent in one request, whose form
+// holds a second copy.
+func sealedMemory(size, chunkThreshold int64) int64 {
+	n := size + size/8 + 1<<20
+	if size < chunkThreshold {
+		n *= 2
+	}
+	return n
+}
+
+// plainMemory is about how much memory sending a file of this size in one
+// request takes: the file and the form around it.
+func plainMemory(size int64) int64 {
+	return size + 1<<20
+}
+
+// bundleProgress adds up the progress of a bundle's files, which are sent side
+// by side, and reports the sum when it grows, one call at a time.
+type bundleProgress struct {
+	onProgress func(UploadProgress)
+	sizes      []int64
+	total      int64
+
+	mu       sync.Mutex // held during onProgress
+	sent     []int64    // per file, of sizes
+	reported int64      // last sum reported
+}
+
+func newBundleProgress(sizes []int64, onProgress func(UploadProgress)) *bundleProgress {
+	p := &bundleProgress{onProgress: onProgress, sizes: sizes, sent: make([]int64, len(sizes)), reported: -1}
+	for _, size := range sizes {
+		p.total += size
+	}
+	return p
+}
+
+// file returns the OnProgress for uploading file i. What is sent may be bigger
+// than the file (encrypted, padded), so only the fraction counts.
+func (p *bundleProgress) file(i int) func(UploadProgress) {
+	return func(u UploadProgress) {
+		if u.TotalBytes <= 0 {
+			p.report(i, p.sizes[i])
+			return
+		}
+		p.report(i, int64(float64(u.BytesUploaded)/float64(u.TotalBytes)*float64(p.sizes[i])))
+	}
+}
+
+// done counts file i in full.
+func (p *bundleProgress) done(i int) {
+	p.report(i, p.sizes[i])
+}
+
+func (p *bundleProgress) report(i int, sent int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent[i] = max(p.sent[i], min(sent, p.sizes[i]))
+	var sum int64
+	for _, n := range p.sent {
+		sum += n
+	}
+	if sum <= p.reported {
+		return
+	}
+	p.reported = sum
+	percentage := 100
+	if p.total > 0 {
+		percentage = int(float64(sum) / float64(p.total) * 100)
+	}
+	p.onProgress(UploadProgress{BytesUploaded: sum, TotalBytes: p.total, Percentage: percentage})
+}
+
 // deleteDraftBundle discards a draft after a failed upload, best effort,
 // even if ctx was cancelled.
 func (c *Client) deleteDraftBundle(ctx context.Context, m *bundleMember) {
@@ -241,19 +387,6 @@ func (c *Client) deleteDraftBundle(ctx context.Context, m *bundleMember) {
 	if err == nil {
 		resp.Body.Close()
 	}
-}
-
-func hashFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("opening file: %w", err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("reading file: %w", err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // BundleInfoFile describes one file of a bundle as the server reports it.
@@ -278,7 +411,12 @@ type BundleInfo struct {
 	Files             []BundleInfoFile `json:"files"`
 }
 
+// maxBundleFiles is the most files a server can allow in a bundle
+// (MAX_FILES_PER_BUNDLE).
+const maxBundleFiles = 100
+
 // GetBundleInfo returns a bundle's settings and file list. It needs no password.
+// A list of more than 100 files, the most a server can allow, is refused.
 func (c *Client) GetBundleInfo(ctx context.Context, bundleCode string) (*BundleInfo, error) {
 	if err := validateClaimCode(bundleCode); err != nil {
 		return nil, err
@@ -294,6 +432,9 @@ func (c *Client) GetBundleInfo(ctx context.Context, bundleCode string) (*BundleI
 	if info.FileCount != len(info.Files) {
 		return nil, fmt.Errorf("%w: the server listed %d of %d files", ErrManifestMismatch, len(info.Files), info.FileCount)
 	}
+	if len(info.Files) > maxBundleFiles {
+		return nil, fmt.Errorf("the server listed %d files, more than the %d a bundle can have", len(info.Files), maxBundleFiles)
+	}
 	for i, f := range info.Files {
 		if f.Position != i || f.Size < 0 {
 			return nil, fmt.Errorf("%w: the server's file list is malformed", ErrManifestMismatch)
@@ -308,7 +449,29 @@ func (c *Client) GetBundleInfo(ctx context.Context, bundleCode string) (*BundleI
 // against the bundle's encrypted manifest — count, order, name, size and
 // SHA-256 — and if anything differs nothing is saved and the error wraps
 // ErrManifestMismatch. Existing files are not overwritten unless
-// opts.Overwrite; a " (n)" suffix is added instead.
+// opts.Overwrite; a " (n)" suffix is added instead. A second file of the bundle
+// with the same name gets one even with opts.Overwrite. A bundle that lists more
+// than 100 files is refused.
+//
+// Up to four files are fetched at once, each with four times the client's
+// request timeout. With a password, the first file is fetched alone, so a
+// wrong password is tried once. If the server answers a file's request with
+// 429 or 503 and a Retry-After of 1 to 10 seconds, it is asked again after
+// that long, up to 3 times. While another file is being transferred, retries
+// don't count but come less often: each time one finishes, the file that has
+// waited longest is asked for again, once its Retry-After is over. One waiting
+// file is also asked for again after 30 seconds, then after twice as long each
+// time, up to 10 minutes; this doesn't start over. After progress by another
+// file the count starts again. Refused requests count against the server's
+// hourly limit too, so a large bundle on a busy server can still reach it.
+//
+// If any download fails, the others are stopped and nothing is saved, but each
+// file that was requested may have used up a download.
+//
+// Plain files are streamed to disk. Encrypted files are held in memory until
+// they are checked and written, up to about 2.6 times their size each and
+// about 512 MB together; one that needs more than that is fetched on its own.
+// The process itself can use more, until Go frees the memory of finished files.
 func (c *Client) DownloadBundle(ctx context.Context, link *BundleLink, dir string, opts *DownloadOptions) ([]string, error) {
 	if opts == nil {
 		opts = &DownloadOptions{}
@@ -342,6 +505,14 @@ func (c *Client) DownloadBundle(ctx context.Context, link *BundleLink, dir strin
 		if len(manifest.Files) != len(info.Files) {
 			return nil, fmt.Errorf("%w: the bundle should hold %d files but the server lists %d", ErrManifestMismatch, len(manifest.Files), len(info.Files))
 		}
+		for i, f := range info.Files {
+			if f.Size > maxEncryptedPayload+CiphertextOverhead {
+				return nil, fmt.Errorf("%w: file %d is %d bytes; decrypting holds each file in memory", ErrFileTooLarge, i, f.Size)
+			}
+			if most := maxStoredSize(manifest.Files[i].Size); f.Size > most {
+				return nil, fmt.Errorf("%w: the server reports %d bytes for file %d, which can't take more than %d", ErrManifestMismatch, f.Size, i, most)
+			}
+		}
 	}
 
 	// Check the destination before fetching anything: a fetch may spend a
@@ -356,91 +527,160 @@ func (c *Client) DownloadBundle(ctx context.Context, link *BundleLink, dir strin
 	}
 	defer os.RemoveAll(staging)
 
-	type fetched struct {
-		name, path string
+	stagePath := func(i int) string { return filepath.Join(staging, strconv.Itoa(i)) }
+	getter := c.forBundle()
+	get := func(ctx context.Context, i int) (*http.Response, error) {
+		return getter.getBundleFile(ctx, "/api/bundle/"+link.BundleCode+"/files/"+strconv.Itoa(i), opts.Password)
 	}
-	got := make([]fetched, 0, len(info.Files))
-	for i, f := range info.Files {
-		limit := f.Size
-		if manifest != nil && limit > maxEncryptedPayload+CiphertextOverhead {
-			return nil, fmt.Errorf("%w: file %d is %d bytes; decrypting holds each file in memory", ErrFileTooLarge, i, f.Size)
-		}
-		resp, err := c.requestWithPassword(ctx, http.MethodGet, "/api/bundle/"+link.BundleCode+"/files/"+strconv.Itoa(i), nil, "", opts.Password)
+
+	fetchPlain := func(ctx context.Context, i int) error {
+		resp, err := get(ctx, i)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if resp.StatusCode >= 400 {
-			return nil, handleResponse(resp, nil)
+		// Stream it to disk, never more than the reported size.
+		received := getter.transfers.start()
+		limit := info.Files[i].Size
+		n, err := writeLimited(stagePath(i), resp.Body, limit)
+		resp.Body.Close()
+		received()
+		if err != nil {
+			return err
 		}
-		stagePath := filepath.Join(staging, strconv.Itoa(i))
+		if n != limit {
+			return fmt.Errorf("%w: it is %d bytes but the server reported %d", ErrManifestMismatch, n, limit)
+		}
+		return nil
+	}
 
-		if manifest == nil {
-			// Plain file: stream it to disk, never more than the reported size.
-			n, err := writeLimited(stagePath, resp.Body, limit)
-			resp.Body.Close()
-			if err != nil {
-				return nil, fmt.Errorf("downloading file %d: %w", i, err)
-			}
-			if n != limit {
-				return nil, fmt.Errorf("%w: file %d is %d bytes but the server reported %d", ErrManifestMismatch, i, n, limit)
-			}
-			got = append(got, fetched{name: f.Name, path: stagePath})
-			continue
+	fetchEncrypted := func(ctx context.Context, i int) error {
+		resp, err := get(ctx, i)
+		if err != nil {
+			return err
 		}
-
+		received := getter.transfers.start()
+		limit := info.Files[i].Size
 		blob, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
+		received()
 		if err != nil {
-			return nil, fmt.Errorf("downloading file %d: %w", i, err)
+			return err
 		}
 		if int64(len(blob)) != limit {
-			return nil, fmt.Errorf("%w: file %d is %d bytes but the server reported %d", ErrManifestMismatch, i, len(blob), limit)
+			return fmt.Errorf("%w: it is %d bytes but the server reported %d", ErrManifestMismatch, len(blob), limit)
 		}
 		pt, err := decryptBlob(rawKey, blob)
 		if err != nil {
-			return nil, fmt.Errorf("%w: file %d does not decrypt with the bundle key", ErrManifestMismatch, i)
+			return fmt.Errorf("%w: it does not decrypt with the bundle key", ErrManifestMismatch)
 		}
 		// The name is checked only when it travelled inside the encrypted
 		// payload; a name left visible was cleaned up by the server, and the
 		// manifest (encrypted, authenticated) holds the real one. Content is
 		// always checked by size and SHA-256.
 		data, payloadName := pt, ""
-		if f.Name == EncryptedFilename || hasPaddedPayloadMagic(pt) {
+		if info.Files[i].Name == EncryptedFilename || hasPaddedPayloadMagic(pt) {
 			p, err := unwrapPayload(pt)
 			if err != nil {
-				return nil, fmt.Errorf("%w: file %d: %v", ErrManifestMismatch, i, err)
+				return fmt.Errorf("%w: %v", ErrManifestMismatch, err)
 			}
 			data, payloadName = p.data, p.filename
 		}
 		want := manifest.Files[i]
 		sum := sha256.Sum256(data)
 		if (payloadName != "" && payloadName != want.Name) || int64(len(data)) != want.Size || hex.EncodeToString(sum[:]) != want.SHA256 {
-			return nil, fmt.Errorf("%w: file %d is not the file the sender put there", ErrManifestMismatch, i)
+			return fmt.Errorf("%w: it is not the file the sender put there", ErrManifestMismatch)
 		}
-		if err := writeNewFile(stagePath, data, false); err != nil {
-			return nil, fmt.Errorf("saving file %d: %w", i, err)
-		}
-		got = append(got, fetched{name: want.Name, path: stagePath})
+		return writeNewFile(stagePath(i), data, false)
 	}
 
-	used := map[string]bool{}
-	saved := make([]string, 0, len(got))
-	for i, f := range got {
-		name := SafeFilename(f.name, "file-"+strconv.Itoa(i+1))
-		path := filepath.Join(dir, name)
-		if !opts.Overwrite || used[name] {
-			path = freeBundleName(dir, name, used)
+	budget := newByteBudget(bundleMemoryCap)
+	fetch := func(ctx context.Context, i int) error {
+		if manifest == nil {
+			return fetchPlain(ctx, i)
 		}
-		used[filepath.Base(path)] = true
+		release, err := budget.acquire(ctx, openedMemory(info.Files[i].Size))
+		if err != nil {
+			return err
+		}
+		defer release()
+		return fetchEncrypted(ctx, i)
+	}
+
+	// With a password the first file goes alone, so a wrong one is tried once.
+	first := 0
+	if (opts.Password != "" || info.PasswordRequired) && len(info.Files) > 0 {
+		first = 1
+		if _, err := runBundle(ctx, 1, fetch); err != nil {
+			return nil, fmt.Errorf("downloading file 0: %w", err)
+		}
+	}
+	if i, err := runBundle(ctx, len(info.Files)-first, func(ctx context.Context, i int) error {
+		return fetch(ctx, first+i)
+	}); err != nil {
+		return nil, fmt.Errorf("downloading file %d: %w", first+i, err)
+	}
+
+	// The names saved so far, by foldName, and the files.
+	used := map[string]bool{}
+	var savedFiles []os.FileInfo
+	saved := make([]string, 0, len(info.Files))
+	for i, f := range info.Files {
+		name := f.Name
+		if manifest != nil {
+			name = manifest.Files[i].Name
+		}
+		name = SafeFilename(name, "file-"+strconv.Itoa(i+1))
+		path, err := bundlePath(dir, name, opts.Overwrite, used, savedFiles)
+		if err != nil {
+			return saved, err
+		}
+		used[foldName(filepath.Base(path))] = true
 		if err := CheckDestination(path, opts.Overwrite); err != nil {
 			return saved, err
 		}
-		if err := os.Rename(f.path, path); err != nil {
+		if err := os.Rename(stagePath(i), path); err != nil {
 			return saved, fmt.Errorf("saving %s: %w", path, err)
 		}
 		saved = append(saved, path)
+		if fi, err := os.Lstat(path); err == nil {
+			savedFiles = append(savedFiles, fi)
+		}
 	}
 	return saved, nil
+}
+
+// bundlePath returns where to save a file of a bundle: dir/name if overwrite is
+// set and no file of this bundle was saved there (by its name in used, or as
+// one of savedFiles), and otherwise a free name.
+func bundlePath(dir, name string, overwrite bool, used map[string]bool, savedFiles []os.FileInfo) (string, error) {
+	path := filepath.Join(dir, name)
+	if overwrite && !used[foldName(name)] && !isOneOf(path, savedFiles) {
+		return path, nil
+	}
+	return freeBundleName(dir, name, used)
+}
+
+// isOneOf reports whether path is one of files. A file system can take two
+// names for the same one that foldName doesn't, such as an accented letter
+// written as one character or as two.
+func isOneOf(path string, files []os.FileInfo) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && slices.ContainsFunc(files, func(f os.FileInfo) bool { return os.SameFile(fi, f) })
+}
+
+// openedMemory is about how much memory fetching and decrypting a file of this
+// stored size takes. Decrypting works in place, but io.ReadAll collects the
+// file in pieces, up to 1.6 times its size, and then joins them in a copy.
+func openedMemory(size int64) int64 {
+	return 2*size + size*5/8 + 1<<20
+}
+
+// maxStoredSize is the most the server can hold for a file of size bytes, in
+// any payload format: encrypted, with the longest name and, as in SF02, the
+// longest header and padding.
+func maxStoredSize(size int64) int64 {
+	size = min(size, maxEncryptedPayload) // nothing bigger is downloaded
+	return max(padmeLength(v2FixedHeader+maxFilenameBytes+size), padMinBytes) + CiphertextOverhead
 }
 
 // writeLimited copies at most limit+1 bytes of r to a new file at path
@@ -457,19 +697,35 @@ func writeLimited(path string, r io.Reader, limit int64) (int64, error) {
 	return n, err
 }
 
+// foldName returns the same string for names that differ only in case: on some
+// file systems those are the same file. Upper case first, because some letters
+// have two lower-case forms (the Greek sigma).
+func foldName(name string) string {
+	return strings.ToLower(strings.ToUpper(name))
+}
+
 // freeBundleName returns dir/name, or dir/"name (n).ext" for the first n
-// that is neither on disk nor already used by this download.
-func freeBundleName(dir, name string, used map[string]bool) string {
-	ext := filepath.Ext(name)
-	stem := name[:len(name)-len(ext)]
+// that is neither on disk nor, by foldName, in used. A stem that leaves no
+// room for the " (n)" is shortened.
+func freeBundleName(dir, name string, used map[string]bool) (string, error) {
 	candidate := name
 	for n := 2; ; n++ {
-		if !used[candidate] {
-			if _, err := os.Lstat(filepath.Join(dir, candidate)); os.IsNotExist(err) {
-				return filepath.Join(dir, candidate)
+		if !used[foldName(candidate)] {
+			path := filepath.Join(dir, candidate)
+			if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+				return path, nil
+			} else if err != nil {
+				return "", fmt.Errorf("looking for a free name: %w", err)
 			}
 		}
-		candidate = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		suffix := fmt.Sprintf(" (%d)", n)
+		ext := filepath.Ext(name)
+		stem := name[:len(name)-len(ext)]
+		if len(name)+len(suffix) > maxNameBytes {
+			stem, ext = splitName(name)
+			stem = cutName(stem, maxNameBytes-len(suffix)-len(ext))
+		}
+		candidate = stem + suffix + ext
 	}
 }
 

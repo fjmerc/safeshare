@@ -50,6 +50,40 @@ var storageUsageQuery = `
 	AND (scan_status IS NULL OR scan_status != 'infected')
 `
 
+// quotaLockKey is the pg_advisory_xact_lock key that makes quota checks take
+// turns across every connection and instance ("quota" in ASCII).
+const quotaLockKey int64 = 0x71756f7461
+
+// beginQuotaTx starts a transaction holding the quota lock, for the writers
+// that check storageUsageQuery before taking up space. It is READ COMMITTED on
+// purpose: under Serializable the lock statement would fix the snapshot before
+// it waits, and the usage read after it would be stale. The lock must stay the
+// transaction's first locking statement, so that nobody waits for it while
+// holding a row lock.
+func beginQuotaTx(ctx context.Context, pool *Pool) (pgx.Tx, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite})
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	// Don't queue indefinitely behind a stalled lock holder: a check that
+	// can't get in within a few seconds fails the upload.
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("failed to set quota lock timeout: %w", err)
+	}
+	// Nor hold the others up: a holder that goes quiet loses its connection,
+	// and with it the lock.
+	if _, err := tx.Exec(ctx, `SET LOCAL idle_in_transaction_session_timeout = '30s'`); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("failed to set quota idle timeout: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, quotaLockKey); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("failed to lock storage quota: %w", err)
+	}
+	return tx, nil
+}
+
 // PostgreSQL error codes
 const (
 	// UniqueViolation is the PostgreSQL error code for unique constraint violations.

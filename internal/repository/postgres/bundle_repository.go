@@ -223,7 +223,11 @@ func (r *BundleRepository) Publish(ctx context.Context, bundleID int64, manifest
 // DeleteWithMembers deletes the member rows and the bundle in one transaction.
 func (r *BundleRepository) DeleteWithMembers(ctx context.Context, bundleID int64) ([]*models.File, error) {
 	return withRetry(ctx, 3, func() ([]*models.File, error) {
-		tx, err := r.pool.BeginTx(ctx, TxOptions())
+		// READ COMMITTED, not TxOptions(): FOR UPDATE below waits for member
+		// inserts in flight, and the statements after it must see the rows
+		// those just committed. A serializable snapshot would not, and
+		// deleting the bundle would then fail its foreign key.
+		tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite})
 		if err != nil {
 			return nil, err
 		}
