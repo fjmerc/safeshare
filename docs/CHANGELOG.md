@@ -35,6 +35,15 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+### Changed
+
+- The CLI and Go SDK now send and fetch up to four files of a bundle at once. Bundles of many small files finish sooner; large files are limited mainly by your connection.
+- Go SDK: `OnProgress` in `UploadBundle` now covers the whole bundle instead of each file, and upload progress counts bytes as they are sent.
+
+### Fixed
+
+- Pressing Ctrl+C during a CLI bundle download now removes its temporary folder.
+
 ## [1.26.3] - 2026-12-20
 
 ### Fixed

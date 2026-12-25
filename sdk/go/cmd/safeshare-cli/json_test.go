@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,13 +71,19 @@ func fakeServer(t *testing.T, uploads *atomic.Int32) *httptest.Server {
 // uploads encrypt), and returns everything it wrote to stdout and stderr.
 func runCLI(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
+	return runCLIContext(t, t.Context(), args...)
+}
+
+// runCLIContext is runCLI with a context, whose end is like a Ctrl-C.
+func runCLIContext(t *testing.T, ctx context.Context, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
 	for _, n := range []string{"SAFESHARE_PROXY", "ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		t.Setenv(n, "")
 	}
 	stdout, stderr = captureOutput(t, func() {
 		cmd := newRootCmd()
 		cmd.SetArgs(args)
-		err = cmd.Execute()
+		err = cmd.ExecuteContext(ctx)
 	})
 	return stdout, stderr, err
 }
