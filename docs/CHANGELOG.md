@@ -35,6 +35,8 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-25
+
 ### Added
 
 - Paste a screenshot or copied file on the upload page with Ctrl+V (⌘V on a Mac). It replaces the current selection, and nothing uploads until you press the button.
