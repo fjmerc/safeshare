@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	safeshare "github.com/fjmerc/safeshare/sdk/go"
 )
 
 // cliBundleFake is a bundle API for CLI tests: create, member upload,
@@ -25,6 +32,7 @@ type cliBundleFake struct {
 	published bool
 	deleted   bool
 	failAt    int
+	onFile    func(w http.ResponseWriter, r *http.Request) // if set, called with each file request
 }
 
 const cliBundleCode = "CliBundle01"
@@ -62,6 +70,9 @@ func newCLIBundleFake(t *testing.T) (*cliBundleFake, *httptest.Server) {
 	})
 	mux.HandleFunc("/api/upload", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseMultipartForm(32 << 20)
+		if f.onFile != nil {
+			f.onFile(w, r)
+		}
 		pos, _ := strconv.Atoi(r.FormValue("bundle_position"))
 		if pos == f.failAt {
 			w.WriteHeader(422)
@@ -90,6 +101,9 @@ func newCLIBundleFake(t *testing.T) (*cliBundleFake, *httptest.Server) {
 		json.NewEncoder(w).Encode(info)
 	})
 	mux.HandleFunc("/api/bundle/"+cliBundleCode+"/files/", func(w http.ResponseWriter, r *http.Request) {
+		if f.onFile != nil {
+			f.onFile(w, r)
+		}
 		pos, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -190,6 +204,82 @@ func TestDownloadBundleLink(t *testing.T) {
 				t.Fatalf("encrypt=%v: %s = %q", encrypt, want[0], got)
 			}
 		}
+	}
+}
+
+// An interrupted upload is nobody's fault, so it names no file.
+func TestUploadBundleInterrupted(t *testing.T) {
+	a, b := writeTemp(t, "a.txt", "aaa"), writeTemp(t, "b.txt", "bbbb")
+	oldJSON := jsonOut
+	t.Cleanup(func() { jsonOut = oldJSON })
+	for _, asJSON := range []bool{false, true} {
+		jsonOut = asJSON
+		f, srv := newCLIBundleFake(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f.onFile = func(_ http.ResponseWriter, r *http.Request) {
+			cancel()
+			<-r.Context().Done()
+		}
+		client, err := safeshare.NewClient(safeshare.ClientConfig{BaseURL: srv.URL, DisableProxy: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := captureOutput(t, func() {
+			err = uploadBundle(ctx, &cobra.Command{}, io.Discard, client, []string{a, b}, []int64{3, 4}, &safeshare.UploadOptions{Encrypt: safeshare.EncryptNever}, false, false)
+		})
+		if !errors.Is(err, errInterruptedDuring) || strings.Contains(err.Error(), ".txt") {
+			t.Errorf("err = %v, want an interruption without a file", err)
+		}
+		if asJSON {
+			var doc uploadErrorJSON
+			decodeOne(t, out, &doc)
+			if doc.File != "" || !strings.Contains(doc.Error, "interrupted") || strings.Contains(out, ".txt") {
+				t.Errorf("doc: %s", out)
+			}
+		}
+		if !f.deleted || f.published {
+			t.Errorf("draft deleted=%v published=%v", f.deleted, f.published)
+		}
+	}
+}
+
+func TestDownloadBundleInterrupted(t *testing.T) {
+	f, srv := newCLIBundleFake(t)
+	a, b := writeTemp(t, "a.txt", "aaa"), writeTemp(t, "b.txt", "bbbb")
+	out, _, err := runCLI(t, "--url", srv.URL, "--json", "upload", "--bundle", a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var up bundleJSON
+	decodeOne(t, out, &up)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "got")
+	var interrupt sync.Once
+	f.onFile = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "3")
+		io.WriteString(w, "a")
+		w.(http.Flusher).Flush()
+		interrupt.Do(func() { // only the first request surely comes before it
+			if staging, _ := filepath.Glob(filepath.Join(dir, ".safeshare-bundle-*")); len(staging) != 1 {
+				t.Errorf("staging folders before the interrupt: %v", staging)
+			}
+			cancel()
+		})
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the transfer was not stopped")
+		}
+	}
+	out, _, err = runCLIContext(t, ctx, "--json", "download", up.URL, dir)
+	if !errors.Is(err, errBundleInterrupted) || out != "" {
+		t.Errorf("err = %v, stdout %q, want errBundleInterrupted and nothing", err, out)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("left behind: %v %v", entries, err)
 	}
 }
 

@@ -437,6 +437,10 @@ jobs:
         working-directory: sdk/go
         run: go test -v ./...
 
+      - name: Run Go SDK tests with the race detector
+        working-directory: sdk/go
+        run: go test -race ./...
+
   # Browser-side code (metadata stripping, upload padding) is tested with Node
   # plus real Chromium and Firefox via Playwright. REQUIRE_BROWSERS=1 makes the
   # tests fail instead of skipping the browser runs if Playwright is missing.

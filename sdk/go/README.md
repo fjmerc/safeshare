@@ -108,7 +108,9 @@ fmt.Println(result.Size)       // File size in bytes
 fmt.Println(result.ExpiresAt)  // Expiration time (nil if none)
 ```
 
-The SDK automatically uses chunked upload for large files based on server configuration.
+The SDK automatically uses chunked upload for large files based on server configuration. If the server is too busy to put such a file together (429 or 503 with a `Retry-After` of 1 to 10 seconds), it is asked again after that long, up to 3 times. In a bundle, while another of its files is being sent, retries don't count but come less often: each time one finishes being sent, the file that has waited longest is asked for again, once its `Retry-After` is over. One waiting file is also asked for again after 30 seconds, then after twice as long each time, up to 10 minutes; this doesn't start over. After progress by another file the count starts again.
+
+`OnProgress` may run on another goroutine, so a panic in it can't be recovered around the upload call. For one upload, calls never overlap and none come after it returns. An empty file reports 100% once.
 
 #### End-to-End Encrypted Upload
 
@@ -125,7 +127,7 @@ The filename is hidden inside the encrypted payload unless `ShowFilename` is set
 
 #### Upload Several Files as One Bundle
 
-`UploadBundle` puts several files behind one code and one link. The link opens a page that lists every file, with a Save all button. The options apply to the whole bundle; `DownloadLimit` counts per file. If any file fails, the draft is deleted, no link exists, and the error is a `*BundleUploadError` naming the file.
+`UploadBundle` puts several files behind one code and one link. The link opens a page that lists every file, with a Save all button. The options apply to the whole bundle; `DownloadLimit` counts per file. Up to four files are sent at once, each with four times the client's `Timeout`. If any file fails, the others are stopped, the draft is deleted, no link exists, and the error is a `*BundleUploadError` naming the file.
 
 ```go
 res, err := client.UploadBundle(ctx, []string{"cover.png", "slide-2.png"}, &safeshare.UploadOptions{
@@ -138,6 +140,10 @@ for _, f := range res.Files {
 ```
 
 An encrypted bundle uses one key for all its files and also stores its file list (names, sizes, SHA-256), encrypted under that key, so a recipient can check that nothing was dropped or swapped.
+
+Encrypted files are held in memory while they are sent, and one below the server's chunk threshold is held twice. Plain files below that threshold are held once. All these wait their turn so that together they take at most about 512 MB; one that needs more than that is sent on its own. The process itself can use more, until Go frees the memory of finished files. Bigger plain files are read a chunk at a time.
+
+`OnProgress` covers the whole bundle, not each file: `BytesUploaded` and `TotalBytes` are sums over all the files, and `CurrentChunk` and `TotalChunks` stay 0.
 
 #### Chunked Upload Progress
 
@@ -211,7 +217,11 @@ link, err := safeshare.ParseBundleURL("https://share.example.com/#/bundle/Xk3pQ9
 paths, err := client.DownloadBundle(ctx, link, "./bundle", nil)
 ```
 
-Every file is saved into the directory (created if needed). For an encrypted bundle each file is decrypted and checked against the bundle's file list before anything is saved; a mismatch returns an error wrapping `ErrManifestMismatch` and saves nothing. `GetBundleInfo` returns the file list without downloading.
+Every file is saved into the directory (created if needed). For an encrypted bundle each file is decrypted and checked against the bundle's file list before anything is saved; a mismatch returns an error wrapping `ErrManifestMismatch` and saves nothing. `GetBundleInfo` returns the file list without downloading. It and `DownloadBundle` refuse a bundle that lists more than 100 files, the most a server can allow. With `Overwrite`, existing files are replaced, but a second file of the same bundle with the same name still gets a ` (n)` suffix.
+
+Up to four files are fetched at once, each with four times the client's `Timeout`. With a password, the first file is fetched alone, so a wrong password is tried once. If the server answers a file's request with 429 or 503 and a `Retry-After` of 1 to 10 seconds, it is asked again after that long, up to 3 times. While another file is being transferred, retries don't count but come less often: each time one finishes, the file that has waited longest is asked for again, once its `Retry-After` is over. One waiting file is also asked for again after 30 seconds, then after twice as long each time, up to 10 minutes; this doesn't start over. After progress by another file the count starts again. This takes far fewer requests than asking all the time, but refused ones count against the server's hourly limit too, so a large bundle on a busy server can still reach it. If any download fails, the others are stopped and nothing is saved, but each file that was requested may have used up a download.
+
+Plain files are streamed to disk. Encrypted files are held in memory until they are checked and written, up to about 2.6 times their size each. Files wait their turn so that together they take at most about 512 MB; one that needs more than that is fetched on its own. The process itself can use more, until Go frees the memory of finished files.
 
 #### Download to Writer
 
@@ -493,6 +503,8 @@ safeshare-cli download - ./promo < bundle-link.txt
 safeshare-cli download abc12345 --identity drop-key.txt
 ```
 
+If a bundle download fails or is interrupted, nothing is saved, but the files already requested may have used up one of their downloads.
+
 #### File Info
 
 ```bash
@@ -569,7 +581,7 @@ safeshare-cli upload a.mp4 b.txt --json | jq -r '.[] | .url // "FAILED \(.file):
 {"schema":1,"bundle_code":"Xk3pQ9aB","url":"https://share.example.com/#/bundle/Xk3pQ9aB","expires_at":"2026-10-27T12:00:00Z","download_limit":null,"password_protected":false,"encrypted":false,"files":[{"position":0,"file":"cover.png","name":"cover.png","size":48213}]}
 ```
 
-If the bundle could not be created it prints one object with `file` (the file that failed, if any), `error` and possibly `code`/`status`, and the exit status is 1.
+If the bundle could not be created it prints one object with `file` (the file that failed, or `""` if it was not one file, as when you interrupt it), `error` and possibly `code`/`status`, and the exit status is 1.
 
 > **Warning: the JSON of an encrypted upload is a secret.** Its `url` holds the decryption key after the `#`, and anyone who sees it can read the file. Don't write it to logs, CI output, shared files or anywhere else you wouldn't put a password. (The Go SDK leaves the key and the link out of `UploadResult`'s JSON for this reason; the CLI adds the link because it is what the command is for.)
 

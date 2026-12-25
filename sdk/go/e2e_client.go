@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +50,24 @@ func shouldEncrypt(mode EncryptMode, cfg *PublicConfig) (bool, error) {
 // uploadEncrypted reads the file into memory, frames and encrypts it in the
 // web app's format, and uploads the ciphertext. Nothing is written to disk.
 func (c *Client) uploadEncrypted(ctx context.Context, path, filename string, size int64, cfg *PublicConfig, opts *UploadOptions) (*UploadResult, error) {
+	sealed, err := sealForUpload(path, filename, size, cfg, opts)
+	if err != nil {
+		return nil, err
+	}
+	return c.sendSealed(ctx, sealed, cfg, opts)
+}
+
+// sealedUpload is a file encrypted in memory, ready to send.
+type sealedUpload struct {
+	src          uploadSource // the ciphertext, under the name the server sees
+	filename     string       // the real name
+	key          string       // base64url
+	metadataKind string       // see metadataFileType
+	sha256       string       // of the file's content, for a bundle's manifest
+}
+
+// sealForUpload reads the file into memory, frames and encrypts it.
+func sealForUpload(path, filename string, size int64, cfg *PublicConfig, opts *UploadOptions) (*sealedUpload, error) {
 	payloadName := filename
 	if opts.ShowFilename {
 		payloadName = "" // the server sees the real name instead
@@ -81,6 +101,12 @@ func (c *Client) uploadEncrypted(ctx context.Context, path, filename string, siz
 			ErrMetadataNotRemoved, metadataKind)
 	}
 
+	contentHash := ""
+	if opts.member != nil { // of the very bytes encrypted below, in place
+		sum := sha256.Sum256(data)
+		contentHash = hex.EncodeToString(sum[:])
+	}
+
 	encodedKey := opts.bundleKey // every file in a bundle shares the bundle key
 	if encodedKey == "" {
 		if encodedKey, err = GenerateEncryptionKey(); err != nil {
@@ -105,25 +131,35 @@ func (c *Client) uploadEncrypted(ctx context.Context, path, filename string, siz
 	if opts.ShowFilename {
 		uploadName = filename
 	}
-	src := memorySource(uploadName, blob)
+	return &sealedUpload{
+		src:          memorySource(uploadName, blob),
+		filename:     filename,
+		key:          encodedKey,
+		metadataKind: metadataKind,
+		sha256:       contentHash,
+	}, nil
+}
 
+// sendSealed uploads a file encrypted by sealForUpload.
+func (c *Client) sendSealed(ctx context.Context, s *sealedUpload, cfg *PublicConfig, opts *UploadOptions) (*UploadResult, error) {
 	var result *UploadResult
-	if src.size >= cfg.ChunkUploadThreshold {
-		result, err = c.uploadChunked(ctx, src, opts, true)
+	var err error
+	if s.src.size >= cfg.ChunkUploadThreshold {
+		result, err = c.uploadChunked(ctx, s.src, opts, true)
 	} else {
-		result, err = c.uploadSimple(ctx, src, opts, true)
+		result, err = c.uploadSimple(ctx, s.src, opts, true)
 	}
 	if err != nil {
 		return nil, err
 	}
 	result.Encrypted = true
-	result.Filename = filename // the server stored "encrypted.bin" when it was hidden
-	result.EncryptionKey = encodedKey
+	result.Filename = s.filename // the server stored "encrypted.bin" when it was hidden
+	result.EncryptionKey = s.key
 	if opts.member == nil {
-		result.ShareURL = BuildShareURL(c.baseURL, result.ClaimCode, encodedKey)
+		result.ShareURL = BuildShareURL(c.baseURL, result.ClaimCode, s.key)
 	}
-	if metadataKind != "" && cfg.StripMetadata {
-		result.MetadataKept = metadataKind
+	if s.metadataKind != "" && cfg.StripMetadata {
+		result.MetadataKept = s.metadataKind
 	}
 	return result, nil
 }
@@ -417,26 +453,42 @@ func SafeFilename(name, fallback string) string {
 		return r
 	}, name)
 	name = strings.Trim(name, " .") // as the server's sanitizer does
-	if len(name) > 255 {
-		// Keep a short extension; trim the stem on a rune boundary.
-		ext := filepath.Ext(name)
-		if len(ext) > 16 {
-			ext = ""
+	if isWindowsReserved(name) {
+		name = "_" + name
+	}
+	if len(name) > maxNameBytes {
+		stem, ext := splitName(name)
+		name = strings.Trim(cutName(stem, maxNameBytes-len(ext)), " .") + ext
+		if isWindowsReserved(name) { // "CON" and many spaces, now gone
+			name = "_" + name
 		}
-		stem := name[:len(name)-len(ext)]
-		for len(stem)+len(ext) > 255 {
-			_, size := utf8.DecodeLastRuneInString(stem)
-			stem = stem[:len(stem)-size]
-		}
-		name = strings.Trim(stem, " .") + ext
 	}
 	if name == "" || filepath.Base(name) != name {
 		return fallback
 	}
-	if isWindowsReserved(name) {
-		name = "_" + name
-	}
 	return name
+}
+
+// maxNameBytes is the longest file name common file systems take.
+const maxNameBytes = 255
+
+// splitName splits a name that has to be shortened into the stem, which can be
+// cut, and the extension to keep. A very long extension is part of the stem.
+func splitName(name string) (stem, ext string) {
+	ext = filepath.Ext(name)
+	if len(ext) > 16 {
+		ext = ""
+	}
+	return name[:len(name)-len(ext)], ext
+}
+
+// cutName shortens s to at most n bytes, on a rune boundary.
+func cutName(s string, n int) string {
+	for len(s) > n {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return s
 }
 
 // isWindowsReserved reports whether name's stem is a Windows device name.

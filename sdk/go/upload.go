@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -109,6 +110,11 @@ func clientEncryptedHeader(encrypted bool) http.Header {
 	return http.Header{"X-Safeshare-Client-Encrypted": []string{"true"}}
 }
 
+// formOverhead is more than the form around a file takes in uploadSimple: the
+// file name (at most 255 bytes) and a few short fields. A password, which can
+// be of any length, comes on top.
+const formOverhead = 4096
+
 // uploadSimple performs a simple (non-chunked) file upload.
 func (c *Client) uploadSimple(ctx context.Context, src uploadSource, opts *UploadOptions, encrypted bool) (*UploadResult, error) {
 	filename := src.name
@@ -121,8 +127,9 @@ func (c *Client) uploadSimple(ctx context.Context, src uploadSource, opts *Uploa
 	}
 	defer file.Close()
 
-	// Create multipart form
+	// Create multipart form, at its final size so the file is held only once
 	var buf bytes.Buffer
+	buf.Grow(int(fileSize) + formOverhead + len(opts.Password))
 	writer := multipart.NewWriter(&buf)
 
 	// Add file field
@@ -131,24 +138,7 @@ func (c *Client) uploadSimple(ctx context.Context, src uploadSource, opts *Uploa
 		return nil, fmt.Errorf("creating form file: %w", err)
 	}
 
-	// Copy file with progress tracking
-	var bytesWritten int64
-	progressReader := &progressReader{
-		reader: file,
-		size:   fileSize,
-		onProgress: func(n int64) {
-			bytesWritten = n
-			if opts.OnProgress != nil {
-				opts.OnProgress(UploadProgress{
-					BytesUploaded: bytesWritten,
-					TotalBytes:    fileSize,
-					Percentage:    int(float64(bytesWritten) / float64(fileSize) * 100),
-				})
-			}
-		},
-	}
-
-	if _, err := io.Copy(part, progressReader); err != nil {
+	if _, err := io.Copy(part, file); err != nil {
 		return nil, fmt.Errorf("copying file: %w", err)
 	}
 
@@ -175,8 +165,18 @@ func (c *Client) uploadSimple(ctx context.Context, src uploadSource, opts *Uploa
 		return nil, fmt.Errorf("closing multipart writer: %w", err)
 	}
 
-	// Make request
-	resp, err := c.doRequest(ctx, http.MethodPost, "/api/upload", &buf, writer.FormDataContentType(), "", opts.member.withHeader(clientEncryptedHeader(encrypted)))
+	// Make request, with progress tracking as the body is sent
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/upload", bytes.NewReader(buf.Bytes()), writer.FormDataContentType(), "", opts.member.withHeader(clientEncryptedHeader(encrypted)))
+	if err != nil {
+		return nil, err
+	}
+	if opts.OnProgress != nil {
+		stop := trackSent(req, fileSize, opts.OnProgress)
+		defer stop()
+	}
+	sent := c.transfers.start()
+	resp, err := c.sendRequest(req)
+	sent()
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +203,26 @@ func (c *Client) uploadSimple(ctx context.Context, src uploadSource, opts *Uploa
 		PasswordProtected: opts.Password != "", // Server does not echo this; we know it from the request
 		UserID:            apiResp.UserID,
 	}, nil
+}
+
+// maxChunkSize is the largest chunk size accepted from a server, which uses 5,
+// 10 or 20 MB: chunks are held in memory.
+const maxChunkSize = 64 << 20
+
+// checkChunks refuses a server's division of a file into chunks unless the
+// chunks are of a sane size and cover the file exactly.
+func checkChunks(fileSize, chunkSize int64, totalChunks int) error {
+	if chunkSize < 1 || chunkSize > maxChunkSize {
+		return fmt.Errorf("server returned an invalid chunk size: %d", chunkSize)
+	}
+	want := fileSize / chunkSize
+	if fileSize%chunkSize != 0 {
+		want++
+	}
+	if int64(totalChunks) != want {
+		return fmt.Errorf("server returned an invalid number of chunks: %d, want %d", totalChunks, want)
+	}
+	return nil
 }
 
 // uploadChunked performs a chunked file upload for large files.
@@ -255,6 +275,13 @@ func (c *Client) uploadChunked(ctx context.Context, src uploadSource, opts *Uplo
 	}
 	chunkSize := session.ChunkSize
 	totalChunks := session.TotalChunks
+	if err := checkChunks(fileSize, chunkSize, totalChunks); err != nil {
+		c.cancelUpload(ctx, uploadID)
+		return nil, err
+	}
+
+	sent := c.transfers.start()
+	defer sent()
 
 	// Open file
 	file, err := src.open()
@@ -349,8 +376,12 @@ func (c *Client) uploadChunked(ctx context.Context, src uploadSource, opts *Uplo
 		}
 	}
 
-	// Complete the upload
-	completeResp, err := c.request(ctx, http.MethodPost, fmt.Sprintf("/api/upload/complete/%s", uploadID), nil, "")
+	// Complete the upload. The server may be busy assembling other files;
+	// asking again is safe. Until it agrees, this file is not in transfer.
+	sent()
+	completeResp, err := c.retryShortWait(ctx, func() (*http.Response, error) {
+		return c.request(ctx, http.MethodPost, fmt.Sprintf("/api/upload/complete/%s", uploadID), nil, "")
+	})
 	if err != nil {
 		c.cancelUpload(ctx, uploadID)
 		return nil, &ChunkedUploadError{
@@ -358,6 +389,8 @@ func (c *Client) uploadChunked(ctx context.Context, src uploadSource, opts *Uplo
 			Err:      err,
 		}
 	}
+
+	defer c.transfers.start()()
 
 	// Check if server returned 202 Accepted (async assembly in progress)
 	if completeResp.StatusCode == http.StatusAccepted {
@@ -680,6 +713,60 @@ func (c *Client) getUploadStatusInternal(ctx context.Context, uploadID string) (
 		Attempts:       apiResp.Attempts,
 		MaxDownloads:   apiResp.MaxDownloads,
 	}, nil
+}
+
+// trackSent reports req's body to onProgress as it is sent, scaled to
+// fileSize (the body also holds the form around the file). The HTTP transport
+// reads the body on its own goroutine, may still do so after it has a
+// response, and starts over on a redirect or a dropped connection, so calls
+// are made one at a time, only when progress grows, and never after stop
+// returns.
+func trackSent(req *http.Request, fileSize int64, onProgress func(UploadProgress)) (stop func()) {
+	var mu sync.Mutex
+	stopped := false
+	reported := int64(-1)
+	total := req.ContentLength
+
+	track := func(body io.ReadCloser) io.ReadCloser {
+		reader := &progressReader{reader: body, size: total, onProgress: func(sent int64) {
+			fraction := float64(sent) / float64(total)
+			uploaded := min(int64(fraction*float64(fileSize)), fileSize)
+			mu.Lock()
+			defer mu.Unlock()
+			if stopped || uploaded <= reported {
+				return
+			}
+			reported = uploaded
+			percentage := 100
+			if fileSize > 0 {
+				percentage = int(float64(uploaded) / float64(fileSize) * 100)
+			}
+			onProgress(UploadProgress{
+				BytesUploaded: uploaded,
+				TotalBytes:    fileSize,
+				Percentage:    percentage,
+			})
+		}}
+		return struct {
+			io.Reader
+			io.Closer
+		}{reader, body}
+	}
+
+	req.Body = track(req.Body)
+	getBody := req.GetBody
+	req.GetBody = func() (io.ReadCloser, error) {
+		body, err := getBody()
+		if err != nil {
+			return nil, err
+		}
+		return track(body), nil
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		stopped = true
+	}
 }
 
 // progressReader wraps an io.Reader to track read progress.
