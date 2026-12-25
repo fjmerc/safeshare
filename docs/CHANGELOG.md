@@ -35,14 +35,31 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+### Added
+
+- Uploading several files now shows speed and time remaining.
+- The screen stays awake during uploads and downloads, where the browser supports it.
+- A startup warning when the hourly upload or download limit is lower than `MAX_FILES_PER_BUNDLE`.
+
 ### Changed
 
 - The CLI and Go SDK now send and fetch up to four files of a bundle at once. Bundles of many small files finish sooner; large files are limited mainly by your connection.
 - Go SDK: `OnProgress` in `UploadBundle` now covers the whole bundle instead of each file, and upload progress counts bytes as they are sent.
+- Long file lists scroll, so links with up to 100 files stay easy to use.
+- The receive page retries when the server is briefly busy and explains when the hourly download limit is reached.
+- In Chrome, "Save all" sends more than 10 files or 50 MB straight to Downloads.
 
 ### Fixed
 
 - Pressing Ctrl+C during a CLI bundle download now removes its temporary folder.
+- One file that is no longer available no longer blocks the rest of a link.
+- The upload form no longer gets stuck after an unexpected server reply.
+- "Try Again" on an encrypted download now works more than once.
+
+### Security
+
+- A file removed from the list during an upload is no longer shared. Files can't be changed until the upload ends.
+- Starting a new upload right after a failed encrypted one no longer produces a link without its key.
 
 ## [1.26.3] - 2026-12-20
 

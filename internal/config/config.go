@@ -349,6 +349,25 @@ func (c *Config) GetRateLimitDownload() int {
 	return c.rateLimitDownload
 }
 
+// BundleLimitWarnings reports each hourly limit too low for one client to
+// upload or download a bundle of MaxFilesPerBundle files.
+func (c *Config) BundleLimitWarnings() []string {
+	var warnings []string
+	for _, limit := range []struct {
+		setting string
+		perHour int
+	}{
+		{"RATE_LIMIT_UPLOAD", c.GetRateLimitUpload()},
+		{"RATE_LIMIT_DOWNLOAD", c.GetRateLimitDownload()},
+	} {
+		if limit.perHour < c.MaxFilesPerBundle {
+			warnings = append(warnings, fmt.Sprintf("%s (%d per hour) is below MAX_FILES_PER_BUNDLE (%d): each bundle file counts against it, so a full bundle will be rate limited (a value saved in the admin dashboard overrides the environment)",
+				limit.setting, limit.perHour, c.MaxFilesPerBundle))
+		}
+	}
+	return warnings
+}
+
 func (c *Config) GetQuotaLimitGB() int64 {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

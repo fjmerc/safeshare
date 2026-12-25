@@ -293,9 +293,7 @@
             const mobileText = `${open ? 'Hide' : 'Show'} ${filesLabel(count)}`;
             mobile.querySelector('.bundle-toggle-text').textContent = mobileText;
             mobile.setAttribute('aria-label', `${mobileText} in bundle ${row.getAttribute('data-bundle-code')}`);
-            document.querySelectorAll(`#bundlesContainer tr.bundle-file-row[data-bundle-id="${bundleId}"]`).forEach((tr) => {
-                tr.hidden = !open;
-            });
+            document.getElementById(`bundle-${bundleId}-files`).hidden = !open;
         }
 
         function updateBundlesToggleAll() {
@@ -318,9 +316,10 @@
             updateBundlesToggleAll();
         }
 
-        // One table row per bundle, laid out like My Uploads, with a row per
-        // file underneath that its toggle shows or hides. Built with DOM
-        // methods: names come from uploaders.
+        // One table row per bundle, laid out like My Uploads. Under it, one
+        // row that its toggle shows or hides holds a scrolling area with a
+        // table of its files (rows of one table can't scroll as a group).
+        // Built with DOM methods: names come from uploaders.
         function displayBundles(bundles) {
             const section = document.getElementById('bundlesSection');
             const container = document.getElementById('bundlesContainer');
@@ -347,7 +346,7 @@
 
             bundles.forEach((bundle) => {
                 const files = bundle.files || [];
-                const fileRowIds = files.map((f, i) => `bundle-${bundle.id}-file-${i}`);
+                const filesRowId = `bundle-${bundle.id}-files`;
                 const row = el('tr', 'bundle-row');
                 row.setAttribute('data-bundle-id', String(bundle.id));
                 row.setAttribute('data-bundle-code', bundle.bundle_code);
@@ -361,7 +360,7 @@
                 toggle.innerHTML = BUNDLE_ICONS.chevron;
                 toggle.setAttribute('data-action', 'toggleBundle');
                 toggle.setAttribute('data-bundle-id', String(bundle.id));
-                toggle.setAttribute('aria-controls', fileRowIds.join(' '));
+                toggle.setAttribute('aria-controls', filesRowId);
                 const title = el('div', 'bundle-title');
                 const heading = el('div', 'bundle-heading');
                 heading.appendChild(el('span', 'bundle-count', filesLabel(files.length)));
@@ -430,7 +429,7 @@
                 mobile.type = 'button';
                 mobile.setAttribute('data-action', 'toggleBundle');
                 mobile.setAttribute('data-bundle-id', String(bundle.id));
-                mobile.setAttribute('aria-controls', fileRowIds.join(' '));
+                mobile.setAttribute('aria-controls', filesRowId);
                 mobile.appendChild(el('span', 'bundle-toggle-text'));
                 mobile.insertAdjacentHTML('beforeend', BUNDLE_ICONS.chevronDown);
                 mobileCell.appendChild(mobile);
@@ -443,12 +442,41 @@
                 row.append(nameCell, sizeCell, codeCell, createdCell, expiresCell, downloadsCell, statusCell, actionsCell, mobileCell);
                 tbody.appendChild(row);
 
+                const filesRow = el('tr', 'bundle-files-row');
+                filesRow.id = filesRowId;
+                filesRow.hidden = true;
+                const filesCell = el('td', 'bundle-files-cell');
+                filesCell.colSpan = 8;
+                // Takes focus itself: an encrypted bundle's buttons are all disabled
+                const filesArea = el('div', 'bundle-files-scroll');
+                filesArea.tabIndex = 0;
+                filesArea.setAttribute('role', 'group');
+                filesArea.setAttribute('aria-label', `Files in bundle ${bundle.bundle_code}`);
+                const filesTable = el('table', 'bundle-files-table');
+                // Column names for screen readers; on screen the main table's serve
+                const filesHead = el('thead');
+                const filesHeadRow = el('tr');
+                ['File', 'Size', '', '', '', 'Downloads', '', 'Actions'].forEach((h) => {
+                    const th = el(h ? 'th' : 'td');
+                    if (h) {
+                        th.scope = 'col';
+                        th.appendChild(el('span', 'visually-hidden', h));
+                    }
+                    filesHeadRow.appendChild(th);
+                });
+                filesHead.appendChild(filesHeadRow);
+                const filesBody = el('tbody');
+                filesTable.append(filesHead, filesBody);
+                filesArea.appendChild(filesTable);
+                filesCell.appendChild(filesArea);
+                filesRow.appendChild(filesCell);
+                tbody.appendChild(filesRow);
+
                 files.forEach((f, i) => {
                     const fileRow = el('tr', 'bundle-file-row' + (i === files.length - 1 ? ' is-last' : ''));
-                    fileRow.id = fileRowIds[i];
+                    fileRow.id = `bundle-${bundle.id}-file-${i}`;
                     fileRow.setAttribute('data-bundle-id', String(bundle.id));
                     fileRow.setAttribute('data-bundle-code', bundle.bundle_code);
-                    fileRow.hidden = true;
                     const fName = cell('File', 'bundle-member-name');
                     const fNameText = el('span', 'file-name-text', f.name);
                     fNameText.title = f.name;
@@ -475,7 +503,7 @@
                     fActionsWrap.appendChild(fDownload);
                     fActions.appendChild(fActionsWrap);
                     fileRow.append(fName, fSize, gap(), gap(), gap(), fDownloads, gap(), fActions);
-                    tbody.appendChild(fileRow);
+                    filesBody.appendChild(fileRow);
                 });
             });
 

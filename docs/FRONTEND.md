@@ -90,6 +90,9 @@ internal/static/
     │   ├── error-theme-toggle.js
     │   ├── app.js             # Main page logic (upload, pickup, recent uploads)
     │   ├── chunked-uploader.js# Chunked/resumable upload client
+    │   ├── wake-lock.js       # Keeps the screen awake during transfers
+    │   ├── bundle-upload.js   # Uploads several files under one link
+    │   ├── bundle-receive.js  # Receive view for bundle links
     │   ├── crypto.js          # Client-side end-to-end encryption
     │   ├── qrcode.min.js      # Bundled QR code library (no CDN)
     │   ├── dialogs.js         # Accessible modal behavior

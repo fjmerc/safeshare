@@ -767,7 +767,7 @@ Files in a bundle can't be reached by their own claim code, aren't listed by `GE
 }
 ```
 
-`file_count` is 1 to `MAX_FILES_PER_BUNDLE` (default 10; `/api/config` reports it as `max_files_per_bundle`). `expires_in_hours`: omit for the server default, `0` for never. `max_downloads`: `0` for unlimited.
+`file_count` is 1 to `MAX_FILES_PER_BUNDLE` (default 10; `/api/config` reports it as `max_files_per_bundle`). Each file counts as one upload and one download against the hourly per-address limits, so `RATE_LIMIT_UPLOAD` and `RATE_LIMIT_DOWNLOAD` should both be well above `MAX_FILES_PER_BUNDLE`. `expires_in_hours`: omit for the server default, `0` for never. `max_downloads`: `0` for unlimited.
 
 **Response** (201 Created):
 ```json
