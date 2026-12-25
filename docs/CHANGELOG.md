@@ -35,6 +35,8 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-25
+
 ### Added
 
 - Uploading several files now shows speed and time remaining.
