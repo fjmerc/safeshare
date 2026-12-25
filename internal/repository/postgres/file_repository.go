@@ -46,9 +46,9 @@ func (r *FileRepository) Create(ctx context.Context, file *models.File) error {
 // CreateWithQuotaCheck atomically checks quota and inserts file record in a transaction.
 func (r *FileRepository) CreateWithQuotaCheck(ctx context.Context, file *models.File, quotaLimitBytes int64) error {
 	return withRetryNoReturn(ctx, 3, func() error {
-		tx, err := r.pool.BeginTx(ctx, TxOptions())
+		tx, err := beginQuotaTx(ctx, r.pool)
 		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
+			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }() // Safe to ignore: no-op after commit
 

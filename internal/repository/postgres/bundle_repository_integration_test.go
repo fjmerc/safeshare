@@ -6,8 +6,14 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/fjmerc/safeshare/internal/models"
 	"github.com/fjmerc/safeshare/internal/repository"
@@ -158,6 +164,198 @@ func TestPGBundleCleanupLists(t *testing.T) {
 	ids, err = repos.Bundles.ListEmptyPublished(ctx)
 	if err != nil || len(ids) != 1 || ids[0] != empty.ID {
 		t.Fatalf("ListEmptyPublished = %v %v", ids, err)
+	}
+}
+
+// TestPGBundleParallelMembersAndDelete adds members of one bundle 4 at a
+// time, then races 4 adds against the bundle's deletion. Both insert paths
+// the upload handler uses are covered: with a quota and without one.
+func TestPGBundleParallelMembersAndDelete(t *testing.T) {
+	const parallel = 4
+	for name, create := range map[string]func(*repository.Repositories, *models.File) error{
+		"create": func(r *repository.Repositories, f *models.File) error {
+			return r.Files.Create(context.Background(), f)
+		},
+		"quota": func(r *repository.Repositories, f *models.File) error {
+			return r.Files.CreateWithQuotaCheck(context.Background(), f, 100<<30)
+		},
+	} {
+		member := func(b *models.Bundle, pos int) *models.File {
+			return pgBundleTestFile(fmt.Sprintf("%s-%02d", b.BundleCode, pos), nil, &b.ID, pgIntPtr(pos))
+		}
+
+		t.Run(name+"/parallel", func(t *testing.T) {
+			const files = 20
+			repos := setupTestRepos(t)
+			ctx := context.Background()
+			b := pgNewBundle("bundlePL01", files, nil)
+			if err := repos.Bundles.Create(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			queue := make(chan int, files)
+			for _, pos := range rand.Perm(files) {
+				queue <- pos
+			}
+			close(queue)
+			var wg sync.WaitGroup
+			for range parallel {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for pos := range queue {
+						if err := create(repos, member(b, pos)); err != nil {
+							t.Errorf("member %d: %v", pos, err)
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			if t.Failed() {
+				t.FailNow()
+			}
+			if err := repos.Bundles.Publish(ctx, b.ID, nil, time.Time{}); err != nil {
+				t.Fatalf("publish: %v", err)
+			}
+			list, err := repos.Bundles.ListMembers(ctx, b.ID)
+			if err != nil || len(list) != files {
+				t.Fatalf("ListMembers: %d %v", len(list), err)
+			}
+			for pos, f := range list {
+				if *f.BundlePosition != pos || f.ClaimCode != member(b, pos).ClaimCode {
+					t.Errorf("file %d: position %d, code %s", pos, *f.BundlePosition, f.ClaimCode)
+				}
+			}
+		})
+
+		t.Run(name+"/delete", func(t *testing.T) {
+			const rounds = 25
+			repos := setupTestRepos(t)
+			ctx := context.Background()
+			added, refused := 0, 0
+			for round := range rounds {
+				b := pgNewBundle(fmt.Sprintf("bundleDL%02d", round), parallel, nil)
+				if err := repos.Bundles.Create(ctx, b); err != nil {
+					t.Fatal(err)
+				}
+				delay := time.Duration(0)
+				if round%5 != 0 {
+					delay = rand.N(10 * time.Millisecond)
+				}
+
+				start := make(chan struct{})
+				errs := make([]error, parallel)
+				var deleted []*models.File
+				var deleteErr error
+				var wg sync.WaitGroup
+				for pos := range parallel {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						errs[pos] = create(repos, member(b, pos))
+					}()
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					time.Sleep(delay)
+					deleted, deleteErr = repos.Bundles.DeleteWithMembers(ctx, b.ID)
+				}()
+				close(start)
+				wg.Wait()
+
+				succeeded := 0
+				var addedNames, deletedNames []string
+				for pos, err := range errs {
+					var pgErr *pgconn.PgError
+					switch {
+					case err == nil:
+						succeeded++
+						addedNames = append(addedNames, member(b, pos).StoredFilename)
+					case errors.As(err, &pgErr) && pgErr.Code == ForeignKeyViolation:
+						refused++ // the bundle was already gone
+					default:
+						t.Errorf("round %d member %d: %v", round, pos, err)
+					}
+				}
+				added += succeeded
+				if deleteErr != nil {
+					t.Fatalf("round %d delete (%d members added): %v", round, succeeded, deleteErr)
+				}
+				// The caller removes the stored files of exactly these rows.
+				for _, f := range deleted {
+					deletedNames = append(deletedNames, f.StoredFilename)
+				}
+				slices.Sort(addedNames)
+				slices.Sort(deletedNames)
+				if !slices.Equal(deletedNames, addedNames) {
+					t.Errorf("round %d: delete returned %v, added %v", round, deletedNames, addedNames)
+				}
+				var rows int
+				if err := testPool.QueryRow(ctx, `SELECT COUNT(*) FROM files WHERE bundle_id = $1`, b.ID).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				if rows != 0 {
+					t.Errorf("round %d: %d files rows remain", round, rows)
+				}
+			}
+			t.Logf("over %d rounds: %d adds succeeded, %d refused", rounds, added, refused)
+		})
+	}
+}
+
+// TestPGBundleDeleteWaitsForInFlightMember: a delete that has to wait for a
+// member insert in another transaction must also delete that member.
+func TestPGBundleDeleteWaitsForInFlightMember(t *testing.T) {
+	repos := setupTestRepos(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b := pgNewBundle("bundleIF01", 1, nil)
+	if err := repos.Bundles.Create(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	m := pgBundleTestFile("memberIF01", nil, &b.ID, pgIntPtr(0))
+	if err := insertFile(ctx, tx, m); err != nil {
+		t.Fatal(err)
+	}
+
+	var deleted []*models.File
+	var deleteErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deleted, deleteErr = repos.Bundles.DeleteWithMembers(ctx, b.ID)
+	}()
+
+	// Commit only once the delete is really waiting on the insert's lock.
+	for blocked := false; !blocked; {
+		select {
+		case <-done:
+			t.Fatalf("delete did not wait for the insert: %+v %v", deleted, deleteErr)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if err := testPool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+			WHERE $1::int = ANY(pg_blocking_pids(pid)))`, int32(tx.Conn().PgConn().PID())).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+
+	if deleteErr != nil || len(deleted) != 1 || deleted[0].StoredFilename != m.StoredFilename {
+		t.Fatalf("delete: %+v %v", deleted, deleteErr)
+	}
+	if got, err := repos.Bundles.GetByID(ctx, b.ID); err != nil || got != nil {
+		t.Fatalf("bundle still there: %+v %v", got, err)
 	}
 }
 
