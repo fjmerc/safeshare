@@ -505,6 +505,24 @@ header h1 {
     color: var(--text-secondary);
 }
 
+.paste-hint {
+    margin-top: 0.5rem;
+    font-size: 0.875rem;
+    color: var(--text-muted);
+}
+
+/* Paste is ignored during an upload */
+.drop-zone.disabled .paste-hint {
+    visibility: hidden;
+}
+
+/* Touch devices have no Ctrl+V */
+@media (hover: none), (pointer: coarse) {
+    .paste-hint {
+        display: none;
+    }
+}
+
 /* File Preparation Spinner */
 .file-preparation-spinner {
     display: flex;
@@ -1637,8 +1655,9 @@ footer .version-info {
 
 .toast-message {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
     line-height: 1.4;
-    word-wrap: break-word;
 }
 
 /* Toast Types: solid fills from the shared tokens (white text >= 4.5:1) */

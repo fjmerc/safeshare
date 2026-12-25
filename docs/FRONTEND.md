@@ -8,6 +8,7 @@ SafeShare includes an embedded web UI for uploading, sharing and picking up file
 
 ### Upload Interface (Dropoff tab)
 - **Drag & drop** file upload, with a **Browse files** button as the keyboard-accessible fallback
+- **Paste to upload**: Ctrl+V (⌘V on a Mac) on the upload form selects a screenshot or copied file, replacing any current selection; nothing uploads until you press the button
 - **Live file size validation**
 - **Upload progress** (announced to screen readers as a progress bar)
 - **Configurable expiration** (hours input with quick-select buttons from 1 hour up to 365 days)
@@ -148,7 +149,7 @@ http://localhost:8080/
 
 ### Upload Workflow
 
-1. **Select file**: drag and drop onto the upload zone, or use Browse files
+1. **Select file**: drag and drop onto the upload zone, paste with Ctrl+V, or use Browse files
 2. **Configure** (optional): expiration (default 24 hours), download limit, password, end-to-end encryption
 3. **Upload**: click "Upload File" and watch the progress bar
 4. **Share**: copy the claim code or download URL, or scan the QR code
