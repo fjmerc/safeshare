@@ -35,6 +35,15 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+### Added
+
+- Paste a screenshot or copied file on the upload page with Ctrl+V (⌘V on a Mac). It replaces the current selection, and nothing uploads until you press the button.
+
+### Fixed
+
+- Choosing the same file again with Browse now works after another file has replaced it.
+- Long file names no longer spill out of pop-up messages.
+
 ## [1.27.0] - 2026-12-25
 
 ### Added
