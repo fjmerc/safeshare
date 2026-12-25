@@ -384,6 +384,8 @@ DEFAULT_EXPIRATION_HOURS=24           # Default file expiration
 CLEANUP_INTERVAL_MINUTES=60           # Cleanup worker interval
 ```
 
+Each file in a bundle (several files under one link) counts as one upload and one download, so `RATE_LIMIT_UPLOAD` and `RATE_LIMIT_DOWNLOAD` should both be at least `MAX_FILES_PER_BUNDLE` (default 10, maximum 100). Set both well above it (for example 300 for 100 files), because retries, page reloads and wrong passwords count as well. The default upload limit (10) equals the default bundle size, so one full bundle uses up the whole hour.
+
 ### Additional Environment Variables
 
 Defaults are read from the configuration code (`internal/config`, `internal/utils/assembly_lease.go`).

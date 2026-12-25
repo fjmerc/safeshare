@@ -6,6 +6,7 @@
 // for "Get files", so opening the link by accident spends nothing. Files are
 // held in memory; Save all hands them to the phone's share sheet (one more
 // tap saves them all to Photos) or, without file sharing, downloads each one.
+// Chrome, on Android too, goes straight to downloads above 10 files or 50 MB.
 // Thumbnails come only from files already fetched, never from the file URL.
 // An encrypted bundle's files are checked against its encrypted file list;
 // if anything differs, nothing is offered for saving.
@@ -22,8 +23,21 @@
 
     var MSG_NOT_FOUND = 'These files were not found or have expired. Files are deleted automatically after their expiration time. Ask the sender for a new link if you still need them.';
     var MSG_TAMPERED = 'These files don\'t match what the sender uploaded: something changed them after they were sent. Nothing was saved. Ask the sender to send them again.';
+    var MSG_TAMPERED_AFTER_SAVE = 'These files don\'t match what the sender uploaded: something changed them after they were sent. Don\'t rely on any file you already saved from this link. Ask the sender to send them again.';
+    var MSG_FILE_GONE = 'A file has reached its download limit or is no longer available.';
     var MSG_KEY_BUT_PLAIN = 'This link has a decryption key, but the server says these files are not encrypted. That doesn\'t match what the sender made, so nothing was downloaded.';
     var MSG_MISSING_KEY = 'This link is missing its decryption key (the part after /key/). Ask the sender for the full link.';
+    var MSG_HOURLY_LIMIT = 'The hourly download limit for your connection was reached. Try again in about an hour.';
+
+    // A busy server is asked again, but only if it says the wait is short.
+    var MAX_RETRIES = 3;
+    var MAX_RETRY_WAIT_SECONDS = 10;
+
+    // Chrome refuses to share more than this at once. (Chrome on iPhone calls
+    // itself CriOS and is Safari underneath, which has no such limit.)
+    var CHROMIUM = /\bChrom(e|ium)\//;
+    var CHROMIUM_SHARE_FILES = 10;
+    var CHROMIUM_SHARE_BYTES = 50 * 1024 * 1024;
 
     // Types the page will give a file it hands over (share sheet, download,
     // thumbnail). Anything else - SVG, HTML, XML, scripts - becomes plain
@@ -64,6 +78,10 @@
         return bytes.buffer;
     }
 
+    function fetchedCount() {
+        return state.entries.filter(function (e) { return e.file; }).length;
+    }
+
     function setStatus(text) { el('bundleStatus').textContent = text || ''; }
 
     function fail(message) {
@@ -82,13 +100,22 @@
         });
     }
 
+    function failTampered() {
+        fail(state.handedOver ? MSG_TAMPERED_AFTER_SAVE : MSG_TAMPERED);
+    }
+
     // A file could not be fetched for an ordinary reason (network, server
     // busy, limit reached). Keep the files already fetched - their downloads
     // are spent - and offer to try the rest again.
-    function softFail(message) {
-        var err = el('bundleError');
-        err.textContent = message + ' Files already downloaded are kept; try again to get the rest.';
-        err.classList.remove('hidden');
+    function softFail(err) {
+        var message = err.userMessage || 'A file could not be downloaded.';
+        if (fetchedCount() > 0) {
+            message += err.noRetryHint ? ' Files already downloaded are kept while this page stays open.'
+                : ' Files already downloaded are kept; try again to get the rest.';
+        }
+        var box = el('bundleError');
+        box.textContent = message;
+        box.classList.remove('hidden');
         setStatus('');
         var retry = el('bundleGetFilesButton');
         retry.textContent = 'Try again';
@@ -141,7 +168,7 @@
     }
 
     async function open(fragment) {
-        state = { code: fragment.bundleCode, keyText: fragment.encryptionKey, cryptoKey: null, password: '', entries: [], failed: false, busy: false };
+        state = { code: fragment.bundleCode, keyText: fragment.encryptionKey, cryptoKey: null, password: '', entries: [], failed: false, busy: false, saving: false, handedOver: false };
         showView();
         setStatus('Loading...');
         bindOnce();
@@ -197,7 +224,7 @@
             // Too much to hold at once: save each file on its own.
             setStatus('These files are too large to prepare all at once. Save them one at a time.');
             el('bundleSaveAllButton').classList.add('hidden');
-            state.entries.forEach(function (e) { e.saveButton.disabled = false; e.onDemand = true; });
+            state.entries.forEach(function (e) { e.saveButton.disabled = !!(e.fetching || e.unavailable); e.onDemand = true; });
             return;
         }
         if (state.info.max_downloads == null) {
@@ -209,25 +236,88 @@
     }
 
     function showPasswordForm(wrong) {
-        el('bundlePasswordForm').classList.remove('hidden');
+        var form = el('bundlePasswordForm');
+        // Two files can be refused one after the other: keep what is being typed
+        var alreadyOpen = !form.classList.contains('hidden');
+        form.classList.remove('hidden');
         el('bundlePasswordError').classList.toggle('hidden', !wrong);
         el('bundleGetFilesButton').classList.add('hidden');
         setStatus('');
+        if (alreadyOpen) return;
         var input = el('bundlePassword');
         input.value = '';
         input.focus();
     }
 
+    function discardBody(res) {
+        if (res.body) res.body.cancel().catch(function () {});
+    }
+
+    // Seconds to wait before asking again, or 0 if it isn't worth retrying.
+    function retryWait(res) {
+        if (res.status !== 429 && res.status !== 503) return 0;
+        var header = res.headers.get('Retry-After') || '';
+        var seconds = /^\d+$/.test(header) ? Number(header) : 0;
+        return seconds <= MAX_RETRY_WAIT_SECONDS ? seconds : 0;
+    }
+
+    async function errorCode(res) {
+        try {
+            return (await res.json()).code;
+        } catch (e) {
+            return ''; // not JSON: a proxy's error page, or cut off
+        }
+    }
+
+    // Files saved one by one can overlap: once one turns out to be tampered
+    // with, the others must not go on.
+    function stopIfFailed() {
+        if (state.failed) throw new Error('bundle refused');
+    }
+
+    async function requestFile(entry) {
+        var url = '/api/bundle/' + encodeURIComponent(state.code) + '/files/' + entry.position;
+        for (var retries = 0; ;) {
+            var sent = state.password;
+            var headers = sent ? { 'X-File-Password': sent } : {};
+            var res = await fetch(url, { headers: headers });
+            // Refused for a password that has been replaced since: use the new one
+            if (res.status === 401 && !state.failed && state.password && state.password !== sent) {
+                discardBody(res);
+                continue;
+            }
+            var wait = retries < MAX_RETRIES ? retryWait(res) : 0;
+            if (!wait) return res;
+            discardBody(res);
+            await new Promise(function (resolve) { setTimeout(resolve, wait * 1000); });
+            stopIfFailed();
+            retries++;
+        }
+    }
+
     // Fetch, decrypt and check one file. Returns 'password' if the password
-    // was refused; throws an Error with .userMessage on anything else.
+    // was refused; throws an Error on anything else, with .tampered if the
+    // content is wrong, .gone if this one file can't be downloaded any more.
     async function fetchFile(entry) {
-        var headers = state.password ? { 'X-File-Password': state.password } : {};
-        var res = await fetch('/api/bundle/' + encodeURIComponent(state.code) + '/files/' + entry.position, { headers: headers });
+        var res = await requestFile(entry);
+        if (state.failed || res.status === 401) discardBody(res);
+        stopIfFailed();
         if (res.status === 401) return 'password';
         if (!res.ok) {
             var e = new Error('fetch failed');
-            e.userMessage = res.status === 410 ? 'A file has reached its download limit or is no longer available.'
-                : (res.status === 404 ? MSG_NOT_FOUND : 'A file could not be downloaded right now.');
+            var hourlyLimit = false;
+            if (res.status === 429) {
+                hourlyLimit = await errorCode(res) === 'RATE_LIMIT_EXCEEDED';
+            } else {
+                discardBody(res);
+            }
+            // The server answers 410 for one file (its download limit, or
+            // malware found in it) and 404 once the whole link has expired.
+            e.gone = res.status === 410;
+            e.noRetryHint = hourlyLimit || e.gone || res.status === 404;
+            e.userMessage = hourlyLimit ? MSG_HOURLY_LIMIT
+                : (e.gone ? MSG_FILE_GONE
+                    : (res.status === 404 ? MSG_NOT_FOUND : 'A file could not be downloaded right now.'));
             throw e;
         }
         var buf = await res.arrayBuffer();
@@ -238,7 +328,6 @@
             try {
                 plain = await SafeShareCrypto.decryptFile(state.cryptoKey, buf);
             } catch (err) {
-                err.userMessage = MSG_TAMPERED;
                 err.tampered = true;
                 throw err;
             }
@@ -248,7 +337,6 @@
                 try {
                     unwrapped = SafeShareCrypto.unwrapPayload(plain);
                 } catch (err2) {
-                    err2.userMessage = MSG_TAMPERED;
                     err2.tampered = true;
                     throw err2;
                 }
@@ -265,12 +353,12 @@
             var sha = await SafeShareCrypto.sha256Hex(data);
             if ((payloadName && payloadName !== want.name) || data.byteLength !== want.size || sha !== want.sha256) {
                 var t = new Error('manifest mismatch');
-                t.userMessage = MSG_TAMPERED;
                 t.tampered = true;
                 throw t;
             }
             name = want.name;
         }
+        stopIfFailed();
         entry.file = new File([data], name, { type: entry.type });
         return 'ok';
     }
@@ -289,17 +377,46 @@
         }
     }
 
+    function markUnavailable(entry) {
+        entry.unavailable = true;
+        entry.li.querySelector('.bundle-receive-size').textContent = formatSize(entry.size) + ' • No longer available';
+    }
+
+    // " 2 files are no longer available.", or nothing if none are missing.
+    function goneNote() {
+        var gone = state.entries.filter(function (e) { return e.unavailable; }).length;
+        return gone === 0 ? '' : ' ' + gone + (gone === 1 ? ' file is' : ' files are') + ' no longer available.';
+    }
+
+    function finishFetching() {
+        if (state.entries.every(function (e) { return e.unavailable; })) {
+            fail(MSG_FILE_GONE);
+            el('bundleSaveAllButton').classList.add('hidden');
+            return;
+        }
+        setStatus('Ready to save.' + goneNote());
+        el('bundleSaveAllButton').disabled = false;
+    }
+
     async function fetchAll() {
         if (state.busy || state.failed) return;
         state.busy = true;
         el('bundleGetFilesButton').classList.add('hidden');
         el('bundleError').classList.add('hidden');
+        if (window.SafeShareWakeLock) window.SafeShareWakeLock.hold();
         try {
             for (var i = 0; i < state.entries.length; i++) {
                 var entry = state.entries[i];
-                if (entry.file) continue;
-                setStatus('Getting file ' + (i + 1) + ' of ' + state.entries.length + '...');
-                var result = await fetchFile(entry);
+                if (entry.file || entry.unavailable) continue;
+                setStatus('Got ' + fetchedCount() + ' of ' + state.entries.length + ' files...');
+                var result;
+                try {
+                    result = await fetchFile(entry);
+                } catch (fileErr) {
+                    if (!fileErr.gone) throw fileErr;
+                    markUnavailable(entry);
+                    continue;
+                }
                 if (result === 'password') {
                     state.password = '';
                     showPasswordForm(true);
@@ -308,20 +425,21 @@
                 showThumbnail(entry);
                 entry.saveButton.disabled = false;
             }
-            setStatus('Ready to save.');
-            el('bundleSaveAllButton').disabled = false;
+            finishFetching();
         } catch (err) {
             if (err.tampered) {
-                fail(err.userMessage);
+                failTampered();
             } else {
-                softFail(err.userMessage || 'A file could not be downloaded.');
+                softFail(err);
             }
         } finally {
             state.busy = false;
+            if (window.SafeShareWakeLock) window.SafeShareWakeLock.release();
         }
     }
 
     function download(file) {
+        state.handedOver = true;
         var url = URL.createObjectURL(file);
         var a = document.createElement('a');
         a.href = url;
@@ -377,17 +495,26 @@
         }
         if (entry.onDemand && !entry.file) {
             entry.saveButton.disabled = true;
+            entry.fetching = true;
+            el('bundleError').classList.add('hidden');
+            if (window.SafeShareWakeLock) window.SafeShareWakeLock.hold();
             try {
                 if (await fetchFile(entry) === 'password') { showPasswordForm(true); return; }
             } catch (err) {
+                if (state.failed) return;
                 if (err.tampered) {
-                    fail(err.userMessage);
+                    failTampered();
                 } else {
-                    el('bundleError').textContent = (err.userMessage || 'This file could not be downloaded.') + ' Try its Save button again.';
+                    el('bundleError').textContent = (err.userMessage || 'This file could not be downloaded.') +
+                        (err.noRetryHint ? '' : ' Try its Save button again.');
                     el('bundleError').classList.remove('hidden');
-                    entry.saveButton.disabled = false;
+                    if (err.gone) markUnavailable(entry);
+                    else entry.saveButton.disabled = false;
                 }
                 return;
+            } finally {
+                entry.fetching = false;
+                if (window.SafeShareWakeLock) window.SafeShareWakeLock.release();
             }
             download(entry.file);
             entry.file = null; // don't keep large files in memory
@@ -397,25 +524,62 @@
         if (entry.file) download(entry.file);
     }
 
+    function tooMuchToShare(files) {
+        return CHROMIUM.test(navigator.userAgent) && (files.length > CHROMIUM_SHARE_FILES ||
+            files.reduce(function (s, f) { return s + f.size; }, 0) > CHROMIUM_SHARE_BYTES);
+    }
+
     // Must run straight from the click: the share sheet only opens on a fresh tap.
     function saveAll() {
-        if (state.failed) return;
-        var files = state.entries.map(function (e) { return e.file; });
+        if (state.failed || state.saving) return;
+        var files = state.entries.filter(function (e) { return !e.unavailable; }).map(function (e) { return e.file; });
         if (files.some(function (f) { return !f; })) return;
-        if (navigator.canShare && navigator.share && navigator.canShare({ files: files })) {
-            navigator.share({ files: files }).catch(function (err) {
-                if (err && err.name !== 'AbortError') {
-                    setStatus('Sharing didn\'t work here; downloading the files instead.');
-                    downloadEach(files);
-                }
+        if (!tooMuchToShare(files) && navigator.canShare && navigator.share && navigator.canShare({ files: files })) {
+            navigator.share({ files: files }).then(function () { state.handedOver = true; }).catch(function (err) {
+                // AbortError: closed without sharing. InvalidStateError: a
+                // second tap, while the share sheet was already opening.
+                if (err && err.name !== 'AbortError' && err.name !== 'InvalidStateError') downloadEach(files);
             });
             return;
         }
         downloadEach(files);
     }
 
+    // One download every 400 ms: browsers drop some if they all start at once.
+    // 100 files take 40 seconds, so Save all does nothing and the screen stays
+    // awake until the last one has started. (aria-disabled, not disabled, so
+    // the button keeps the keyboard focus.) Every file was fetched and checked
+    // before Save all could be pressed, so nothing can turn out bad halfway.
     function downloadEach(files) {
-        files.forEach(function (f, i) { setTimeout(function () { download(f); }, i * 400); });
+        if (state.saving) return;
+        var button = el('bundleSaveAllButton');
+        var count = files.length + (files.length === 1 ? ' file' : ' files');
+        state.saving = true;
+        button.setAttribute('aria-disabled', 'true');
+        setStatus('Saving ' + count + ' to your downloads');
+        if (window.SafeShareWakeLock) window.SafeShareWakeLock.hold();
+
+        function finish(text) {
+            state.saving = false;
+            button.removeAttribute('aria-disabled');
+            setStatus(text + goneNote());
+            if (window.SafeShareWakeLock) window.SafeShareWakeLock.release();
+        }
+
+        (function next(i) {
+            if (i === files.length) {
+                // The page can't see whether the browser finished them.
+                finish(count + ' sent to your downloads.');
+                return;
+            }
+            try {
+                download(files[i]);
+            } catch (e) {
+                finish('Only ' + i + ' of ' + count + ' were sent to your downloads. Try again.');
+                return;
+            }
+            setTimeout(function () { next(i + 1); }, 400);
+        })(0);
     }
 
     var bound = false;

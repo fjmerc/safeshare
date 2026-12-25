@@ -98,7 +98,7 @@ H.requireBrowserTests('owner-download.test.js');
 
         // Bundles: each file row gets the button; an encrypted bundle's are greyed out.
         await page.click('#bundlesToggleAllBtn');
-        const bundleDl = '#bundlesContainer tr.bundle-file-row[data-bundle-id="7"]:not([hidden]) [data-action="ownerDownload"]';
+        const bundleDl = '#bundlesContainer tr.bundle-files-row:not([hidden]) tr.bundle-file-row[data-bundle-id="7"] [data-action="ownerDownload"]';
         H.check('each bundle file has a download button', (await page.$$(bundleDl)).length === 2);
         H.check('encrypted bundle files cannot be downloaded',
             await page.isDisabled('#bundlesContainer tr.bundle-file-row[data-bundle-id="8"] [data-action="ownerDownload"]'));

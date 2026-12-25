@@ -238,6 +238,9 @@ func run() error {
 		clientEncryptionScanConflict(cfg)
 	}
 	logDropPage(cfg)
+	for _, warning := range cfg.BundleLimitWarnings() {
+		slog.Warn(warning)
+	}
 
 	// Create upload directory if it doesn't exist
 	if err := os.MkdirAll(cfg.UploadDir, 0755); err != nil {

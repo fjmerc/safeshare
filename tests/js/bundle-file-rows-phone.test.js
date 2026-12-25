@@ -50,11 +50,11 @@ H.requireBrowserTests('bundle-file-rows-phone.test.js');
         await page.goto(base + '/dashboard');
         await page.waitForSelector('#bundlesContainer tr.bundle-row');
         await page.click('#bundlesContainer tr.bundle-row button.bundle-toggle-mobile');
-        await page.waitForSelector('#bundlesContainer tr.bundle-file-row:not([hidden])');
+        await page.waitForSelector('#bundlesContainer tr.bundle-files-row:not([hidden]) tr.bundle-file-row');
 
         const measure = () => page.evaluate(() => {
             const px = (v) => parseFloat(v) || 0;
-            const rows = [...document.querySelectorAll('#bundlesContainer tr.bundle-file-row:not([hidden])')];
+            const rows = [...document.querySelectorAll('#bundlesContainer tr.bundle-files-row:not([hidden]) tr.bundle-file-row')];
             const wrapper = document.querySelector('#bundlesContainer .files-table-wrapper');
             return {
                 buttons: rows.map((row) => {

@@ -2,7 +2,7 @@
 // Enables PWA functionality: cache-first static assets, network-first pages
 // with an offline fallback, and the Web Share Target handler
 
-const CACHE_VERSION = 'safeshare-v106';
+const CACHE_VERSION = 'safeshare-v107';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 // Web Share Target cache - unversioned so page JS can always find it
@@ -37,6 +37,7 @@ const STATIC_ASSETS = [
   '/assets/toast.js',
   '/assets/dialogs.js',
   '/assets/chunked-uploader.js',
+  '/assets/wake-lock.js',
   '/assets/bundle-upload.js',
   '/assets/bundle-receive.js',
   '/assets/qrcode.min.js',
@@ -62,7 +63,8 @@ self.addEventListener('install', (event) => {
     caches.open(STATIC_CACHE)
       .then((cache) => {
         console.log('[Service Worker] Caching static assets');
-        return cache.addAll(STATIC_ASSETS);
+        // Past the browser's own cache, which can still hold the old files
+        return cache.addAll(STATIC_ASSETS.map((url) => new Request(url, { cache: 'reload' })));
       })
       .then(() => {
         console.log('[Service Worker] Installation complete');

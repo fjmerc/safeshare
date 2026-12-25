@@ -318,7 +318,7 @@
                         </div>
                     </div>
 
-                    <ul id="bundleFilesInfo" class="bundle-files-info hidden" aria-label="Files in this link"></ul>
+                    <ul id="bundleFilesInfo" class="bundle-files-info hidden" tabindex="0" aria-label="Files in this link"></ul>
 
                     <div class="result-details">
                         <div class="detail">
@@ -494,7 +494,7 @@
                     <p id="bundlePasswordError" class="bundle-password-error hidden" role="alert">That password isn't right. Try again.</p>
                     <button type="submit" class="btn-primary">Unlock</button>
                 </form>
-                <ul id="bundleReceiveList" class="bundle-receive-list" aria-label="Files"></ul>
+                <ul id="bundleReceiveList" class="bundle-receive-list" tabindex="0" aria-label="Files"></ul>
                 <p id="bundleStatus" class="bundle-status" role="status" aria-live="polite"></p>
                 <p id="bundleError" class="bundle-error hidden" role="alert"></p>
                 <div class="bundle-actions">
@@ -604,6 +604,8 @@
     <script src="/assets/metadata-strip.js"></script>
     <!-- Chunked Upload Handler -->
     <script src="/assets/chunked-uploader.js"></script>
+    <!-- Keeps the screen awake during transfers -->
+    <script src="/assets/wake-lock.js"></script>
     <!-- Several files under one link (bundles) -->
     <script src="/assets/bundle-upload.js"></script>
     <script src="/assets/bundle-receive.js"></script>
