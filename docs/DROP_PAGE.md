@@ -52,24 +52,26 @@ The type is decided from the file's content. A file whose name says it is one of
 On the recipient's own computer, with [age](https://github.com/FiloSottile/age#installation) installed:
 
 ```bash
-age-keygen -o drop-key.txt
-# Public key: age1...
+age-keygen -pq -o drop-key.txt
+# Public key: age1pq1...
 ```
 
-`age-keygen -pq` (age 1.3 or later) makes a post-quantum key instead, which also resists future quantum computers. Its public key is about 2,000 characters long.
+This makes a post-quantum key, which also resists future quantum computers. It needs age 1.3 or later, and is the default from age 1.4 on. The public key is about 2,000 characters long.
+
+Older, shorter `age1…` keys still work, but age 1.4 and later warns about them: files encrypted to one today could be opened by a future quantum computer. Use a new post-quantum key if drops must stay secret for many years.
 
 Keep `drop-key.txt` private and **off the server**: anyone with it can read every drop. Back it up: without it, the drops can't be opened.
 
 ### 2. Configure SafeShare
 
-Set the public key (the `age1…` line, or `age-keygen -y drop-key.txt` prints it):
+Set the public key (the `age1pq1…` line, or `age-keygen -y drop-key.txt` prints it):
 
 ```yaml
 services:
   safeshare:
     environment:
       - ANONYMOUS_MODE=true
-      - DROP_RECIPIENT=age1yourpublickey...
+      - DROP_RECIPIENT=age1pq1yourpublickey...
 ```
 
 | Variable | Default | Description |

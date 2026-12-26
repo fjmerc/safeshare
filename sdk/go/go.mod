@@ -3,7 +3,7 @@ module github.com/fjmerc/safeshare/sdk/go
 go 1.26.0
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/spf13/cobra v1.10.2
 	rsc.io/qr v0.2.0
 )

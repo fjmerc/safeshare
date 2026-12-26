@@ -35,6 +35,10 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+### Changed
+
+- The drop page's encryption library (age) is updated to 1.4.0, and the setup guide now recommends post-quantum keys. Existing `age1…` keys keep working.
+
 ## [1.28.0] - 2026-12-25
 
 ### Added
