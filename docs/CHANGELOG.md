@@ -35,6 +35,10 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+### Security
+
+- The Docker image now includes patched BusyBox packages (CVE-2026-124747, CVE-2026-38753, CVE-2026-38755, CVE-2025-60876).
+
 ## [1.28.0] - 2026-12-25
 
 ### Added
