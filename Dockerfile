@@ -49,8 +49,12 @@ FROM alpine:3.25
 # Without it, time.Now() falls back to UTC regardless of TZ setting
 # Use --no-scripts to avoid QEMU emulation issues with apk triggers on ARM64
 # Then manually update CA certificates
-RUN apk --no-cache --no-scripts add ca-certificates tzdata && \
-    update-ca-certificates 2>/dev/null || true
+# The version floors pull in BusyBox security fixes that the alpine:3.25 image
+# doesn't have yet. Raising a floor also refreshes CI's cached layer, which a
+# plain "apk upgrade" would not. Drop them once the base image has caught up.
+RUN apk --no-cache --no-scripts add ca-certificates tzdata \
+        'busybox>=1.38.0-r13' 'busybox-binsh>=1.38.0-r13' 'ssl_client>=1.38.0-r13'
+RUN update-ca-certificates 2>/dev/null || true
 
 # Create non-root user
 RUN addgroup -g 1000 safeshare && \
