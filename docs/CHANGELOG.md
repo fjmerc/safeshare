@@ -35,6 +35,16 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.28.1] - 2026-12-26
+
+### Changed
+
+- The drop page's encryption library (age) is updated to 1.4.0, and the setup guide now recommends post-quantum keys. Existing `age1…` keys keep working.
+
+### Security
+
+- The Docker image now includes patched BusyBox packages (CVE-2026-124747, CVE-2026-38753, CVE-2026-38755, CVE-2025-60876).
+
 ## [1.28.0] - 2026-12-25
 
 ### Added
