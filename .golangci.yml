@@ -68,6 +68,11 @@ linters:
         linters:
           - errcheck
           - ineffassign
+      # Drop pages still accept age1… keys, so tests keep generating them
+      - path: _test\.go
+        text: "SA1019: filippo.io/age.GenerateX25519Identity is deprecated"
+        linters:
+          - staticcheck
       - path: testutil/
         linters:
           - errcheck

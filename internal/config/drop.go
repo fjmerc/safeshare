@@ -117,7 +117,7 @@ func parseDropRecipient(key string) (age.Recipient, error) {
 		}
 		return r, nil
 	case strings.HasPrefix(key, "age1") && !strings.ContainsAny(key, " \t,\n"):
-		r, err := age.ParseX25519Recipient(key)
+		r, err := age.ParseX25519Recipient(key) //nolint:staticcheck // SA1019: existing age1… keys must keep working
 		if err != nil {
 			return nil, fmt.Errorf("DROP_RECIPIENT is not a valid age public key: %w", err)
 		}
