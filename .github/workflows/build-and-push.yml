@@ -362,7 +362,7 @@ jobs:
         continue-on-error: true
 
       - name: Upload govulncheck SARIF
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v3
         with:
           sarif_file: govulncheck-results.sarif
           category: govulncheck
@@ -436,6 +436,10 @@ jobs:
       - name: Run Go SDK tests
         working-directory: sdk/go
         run: go test -v ./...
+
+      - name: Run Go SDK tests with the race detector
+        working-directory: sdk/go
+        run: go test -race ./...
 
   # Browser-side code (metadata stripping, upload padding) is tested with Node
   # plus real Chromium and Firefox via Playwright. REQUIRE_BROWSERS=1 makes the
@@ -652,7 +656,7 @@ jobs:
           vuln-type: 'os,library'
 
       - name: Upload Trivy SARIF
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v3
         with:
           sarif_file: 'trivy-results.sarif'
           category: 'trivy-container'
@@ -704,7 +708,7 @@ jobs:
           scripts/build-cli.sh --check dist/safeshare-cli.sha256
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v2
         with:
           generate_release_notes: true
           files: |

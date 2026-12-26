@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
@@ -72,8 +73,8 @@ func uploadBundle(ctx context.Context, cmd *cobra.Command, out io.Writer, client
 			failed = bErr.Path
 			err = bErr.Err
 		}
-		if ctx.Err() != nil {
-			err = errInterruptedDuring
+		if ctx.Err() != nil { // no one file is to blame
+			failed, err = "", errInterruptedDuring
 		}
 		if jsonOut {
 			_ = printJSON(cmd.OutOrStdout(), uploadErrorJSON{Schema: jsonSchema, File: failed, jsonError: newJSONError(err)})
@@ -128,6 +129,8 @@ func uploadBundle(ctx context.Context, cmd *cobra.Command, out io.Writer, client
 	return nil
 }
 
+var errBundleInterrupted = errors.New("interrupted while downloading; nothing was saved")
+
 // downloadBundleLink downloads every file of a bundle link into a directory
 // (dest[0], or ./<bundle code>).
 func downloadBundleLink(cmd *cobra.Command, target string, dest []string, password string, overwrite bool) error {
@@ -157,8 +160,16 @@ func downloadBundleLink(cmd *cobra.Command, target string, dest []string, passwo
 
 	out := humanOut(cmd)
 	fmt.Fprintf(out, "Downloading bundle %s to %s\n", link.BundleCode, dir)
-	saved, err := client.DownloadBundle(context.Background(), link, dir, &safeshare.DownloadOptions{Password: password, Overwrite: overwrite})
+	// Ctrl-C stops the transfers and removes what they had written; a second
+	// one exits at once.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+	saved, err := client.DownloadBundle(ctx, link, dir, &safeshare.DownloadOptions{Password: password, Overwrite: overwrite})
 	if err != nil {
+		if ctx.Err() != nil && len(saved) == 0 {
+			return errBundleInterrupted
+		}
 		if errors.Is(err, safeshare.ErrManifestMismatch) {
 			return fmt.Errorf("%w; nothing was saved", err)
 		}

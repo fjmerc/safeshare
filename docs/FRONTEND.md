@@ -8,6 +8,7 @@ SafeShare includes an embedded web UI for uploading, sharing and picking up file
 
 ### Upload Interface (Dropoff tab)
 - **Drag & drop** file upload, with a **Browse files** button as the keyboard-accessible fallback
+- **Paste to upload**: Ctrl+V (⌘V on a Mac) on the upload form selects a screenshot or copied file, replacing any current selection; nothing uploads until you press the button
 - **Live file size validation**
 - **Upload progress** (announced to screen readers as a progress bar)
 - **Configurable expiration** (hours input with quick-select buttons from 1 hour up to 365 days)
@@ -41,7 +42,7 @@ Since v1.11.1 the upload page no longer shows a pop-up with saved claim codes.
 - **Accessibility**: labelled form fields, visible focus outlines, arrow-key navigation in tab lists, WCAG AA contrast in both themes, and 44px minimum touch targets
 - **Accessible dialogs** (`dialogs.js`): any modal becoming visible is marked `role="dialog"` / `aria-modal`, labelled by its heading, receives focus, traps Tab, closes on Escape (unless it has no close button or sets `data-modal-no-escape`), and returns focus when closed
 - **Accessible toasts** (`toast.js`): `showToast(message, type, duration)` messages are also announced through ARIA live regions (errors and warnings immediately)
-- **Installable PWA**: `manifest.json` and `service-worker.js` (see Service Worker below), including a Web Share Target for sharing files from the OS share sheet
+- **Installable PWA**: `manifest.json` and `service-worker.js` (see Service Worker below), including a Web Share Target for sharing files from the OS share sheet (share several at once and they upload as one bundle link, up to the bundle limit; the service worker holds the shared files only until the page picks them up)
 
 ## Admin Dashboard
 
@@ -90,6 +91,9 @@ internal/static/
     │   ├── error-theme-toggle.js
     │   ├── app.js             # Main page logic (upload, pickup, recent uploads)
     │   ├── chunked-uploader.js# Chunked/resumable upload client
+    │   ├── wake-lock.js       # Keeps the screen awake during transfers
+    │   ├── bundle-upload.js   # Uploads several files under one link
+    │   ├── bundle-receive.js  # Receive view for bundle links
     │   ├── crypto.js          # Client-side end-to-end encryption
     │   ├── qrcode.min.js      # Bundled QR code library (no CDN)
     │   ├── dialogs.js         # Accessible modal behavior
@@ -145,7 +149,7 @@ http://localhost:8080/
 
 ### Upload Workflow
 
-1. **Select file**: drag and drop onto the upload zone, or use Browse files
+1. **Select file**: drag and drop onto the upload zone, paste with Ctrl+V, or use Browse files
 2. **Configure** (optional): expiration (default 24 hours), download limit, password, end-to-end encryption
 3. **Upload**: click "Upload File" and watch the progress bar
 4. **Share**: copy the claim code or download URL, or scan the QR code

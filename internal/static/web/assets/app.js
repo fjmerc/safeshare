@@ -9,13 +9,12 @@
     // Two or more files chosen at once: uploaded as one bundle (one link).
     let selectedFiles = [];
     let bundleUploading = false;
+    let selectionLocked = false; // the chosen files can't change during an upload
     let maxFileSizeBytes = 104857600; // 100MB default
     let uploadState = 'idle'; // 'idle', 'uploading', 'completed'
     let filePreparationState = 'idle'; // 'idle', 'preparing', 'ready'
     let currentUploadXhr = null; // For simple upload cancellation
     let currentChunkedUploader = null; // For chunked upload cancellation
-    let e2eEncryptionKey = null; // Stored CryptoKey after encryption for URL construction
-    let e2eExportedKey = null; // Base64url-encoded key string for URL fragment
 
     // DOM Elements - Dropoff Tab
     const dropZone = document.getElementById('dropZone');
@@ -333,6 +332,7 @@
         uploadBlocked = true;
         uploadButton.disabled = true;
         uploadButton.setAttribute('aria-disabled', 'true');
+        dropZone.querySelector('.paste-hint')?.classList.add('hidden');
         const msg = document.getElementById('e2eUnsupportedMsg');
         if (msg) {
             if (text) msg.textContent = text;
@@ -615,6 +615,9 @@
         dropZone.addEventListener('dragover', handleDragOver);
         dropZone.addEventListener('dragleave', handleDragLeave);
         dropZone.addEventListener('drop', handleDrop);
+        document.addEventListener('paste', handlePaste);
+        const pasteHint = dropZone.querySelector('.paste-hint');
+        if (pasteHint && /Mac/.test(navigator.platform)) pasteHint.textContent = 'or paste with ⌘V';
 
         // Dropoff Tab - File input
         fileInput.addEventListener('change', handleFileSelect);
@@ -909,15 +912,43 @@
         selectFiles(e.dataTransfer.files);
     }
 
+    // Ctrl+V on the upload form selects the clipboard's files, replacing any selection
+    function handlePaste(e) {
+        const files = Array.from(e.clipboardData?.files || []);
+        if (files.length === 0 || uploadBlocked) return;
+        if (isTextField(e.target) || isTextField(document.activeElement)) return;
+        if (dropZone.getClientRects().length === 0 || dropZone.classList.contains('disabled')) return;
+        const dialogs = document.querySelectorAll('.modal, .share-modal, .e2e-decrypt-overlay');
+        if (Array.from(dialogs).some((dialog) => dialog.getClientRects().length > 0)) return;
+
+        e.preventDefault();
+        // Browsers call every pasted screenshot image.png. No time in the new
+        // name: Ghost mode avoids revealing times.
+        const pasted = files.map((file) => file.name === 'image.png'
+            ? new File([file], 'pasted-image.png', { type: file.type, lastModified: file.lastModified })
+            : file);
+        selectFiles(pasted);
+        showToast(pasted.length === 1 ? `Pasted ${pasted[0].name}` : `Pasted ${pasted.length} files`, 'info', 3000);
+    }
+
+    const NON_TYPING_INPUTS = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'];
+
+    function isTextField(el) {
+        if (!el) return false;
+        if (el.tagName === 'INPUT') return !NON_TYPING_INPUTS.includes(el.type);
+        return el.tagName === 'TEXTAREA' || el.isContentEditable === true;
+    }
+
     // Handle file select
     function handleFileSelect(e) {
         selectFiles(e.target.files);
+        e.target.value = ''; // or choosing the same file again fires no change event
     }
 
     // One file: the usual single-file upload. Several: one bundle.
     function selectFiles(fileList) {
         const files = Array.from(fileList || []);
-        if (files.length === 0) return;
+        if (files.length === 0 || selectionLocked) return;
         if (files.length === 1) {
             selectedFiles = [];
             hideBundleSelection();
@@ -991,6 +1022,7 @@
     }
 
     function removeBundleFile(index) {
+        if (selectionLocked) return;
         const remaining = selectedFiles.filter((_, i) => i !== index);
         if (remaining.length === 1) {
             selectFiles(remaining);
@@ -1005,9 +1037,17 @@
     // Handle file received via Web Share Target API
     // Must match SHARE_TARGET_CACHE in service-worker.js
     const SHARE_TARGET_CACHE = 'safeshare-share-target';
+    // Must match MAX_SHARED_FILES in service-worker.js
+    const MAX_SHARED_FILES = 100;
 
     async function handleShareTarget() {
         const params = new URLSearchParams(window.location.search);
+        if (params.has('share-target-failed')) {
+            // The service worker could not save the shared files (and removed any it had saved).
+            window.history.replaceState(null, '', '/');
+            showToast('Could not receive the shared files. Your device may be low on storage.', 'error', 5000);
+            return;
+        }
         if (!params.has('share-target')) return;
 
         // Clean up the URL
@@ -1025,31 +1065,41 @@
         }
 
         try {
+            // The service worker stores shared files as shared-file-0, -1, ... in share order.
             const cache = await caches.open(SHARE_TARGET_CACHE);
-            const response = await cache.match('shared-file');
-            if (!response) {
-                await caches.delete(SHARE_TARGET_CACHE).catch(() => {});
-                showToast('Could not retrieve shared file. Please try again.', 'error', 4000);
+            const files = [];
+            let sharedTotal = 0;
+            for (let i = 0; i < MAX_SHARED_FILES; i++) {
+                const response = await cache.match(`shared-file-${i}`);
+                if (!response) break;
+                sharedTotal = parseInt(response.headers.get('X-Share-Total'), 10) || 0;
+
+                let filename = `shared-file-${i + 1}`;
+                try {
+                    filename = decodeURIComponent(response.headers.get('X-Share-Filename') || filename);
+                } catch (e) {
+                    console.warn('[ShareTarget] Failed to decode filename, using fallback');
+                }
+                const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
+                const blob = await response.blob();
+                files.push(new File([blob], filename, { type: contentType }));
+            }
+
+            // Clean up cache immediately after reading
+            await caches.delete(SHARE_TARGET_CACHE);
+
+            if (files.length === 0) {
+                showToast('Could not retrieve the shared files. Please try again.', 'error', 4000);
                 return;
             }
 
-            let filename = 'shared-file';
-            try {
-                filename = decodeURIComponent(response.headers.get('X-Share-Filename') || 'shared-file');
-            } catch (e) {
-                console.warn('[ShareTarget] Failed to decode filename, using fallback');
+            if (sharedTotal > files.length) {
+                showToast(`Only the first ${files.length} of ${sharedTotal} shared files were kept.`, 'warning', 6000);
             }
-            const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
-            const blob = await response.blob();
 
-            // Clean up cache immediately after reading
-            await cache.delete('shared-file');
-            await caches.delete(SHARE_TARGET_CACHE);
-
-            const file = new File([blob], filename, { type: contentType });
-
-            // Validate file size before proceeding
-            if (file.size > maxFileSizeBytes) {
+            // One file: check the size here. Several: the bundle view lists any file
+            // over the limit (and a count over the bundle limit) and blocks the upload.
+            if (files.length === 1 && files[0].size > maxFileSizeBytes) {
                 showToast(`Shared file is too large. Maximum size is ${formatFileSize(maxFileSizeBytes)}`, 'error', 5000);
                 return;
             }
@@ -1058,9 +1108,9 @@
             const dropoffBtn = document.querySelector('.tab-button[data-tab="dropoff"]');
             if (dropoffBtn) dropoffBtn.click();
 
-            // Set the file and prepare for upload
-            selectedFile = file;
-            await prepareFile(file);
+            // Same path as picking files or dropping them: one file uploads
+            // as usual, several become one bundle link.
+            selectFiles(files);
         } catch (error) {
             await caches.delete(SHARE_TARGET_CACHE).catch(() => {});
             console.error('[ShareTarget] Failed to handle shared file:', error);
@@ -1097,6 +1147,7 @@
 
             // Wait for both minimum delay and file check
             await Promise.all([minDelay, fileCheck]);
+            if (selectedFile !== file) return; // replaced in the meantime
 
             // File is ready
             filePreparationState = 'ready';
@@ -1104,6 +1155,7 @@
             updateE2ESizeWarning();
 
         } catch (error) {
+            if (selectedFile !== file) return;
             // File preparation failed
             filePreparationState = 'idle';
             selectedFile = null;
@@ -1177,26 +1229,38 @@
         }
     }
 
-    // Handle upload - routes to chunked or simple upload based on file size
+    // Handle upload - one file, or several as a bundle. The screen is kept
+    // awake until the upload has finished, failed or been cancelled.
     async function handleUpload() {
-        if (selectedFiles.length > 1) {
-            await handleBundleUpload();
-            return;
-        }
-        if (!selectedFile || uploadBlocked) return;
+        const isBundle = selectedFiles.length > 1;
+        if (uploadBlocked || bundleUploading) return;
+        if (isBundle ? !window.SafeShareBundleUpload : !selectedFile) return;
 
+        window.SafeShareWakeLock?.hold();
+        try {
+            await (isBundle ? handleBundleUpload() : handleSingleUpload());
+        } finally {
+            window.SafeShareWakeLock?.release();
+        }
+    }
+
+    // Upload the selected file - routes to chunked or simple upload based on file size
+    async function handleSingleUpload() {
         const e2eToggle = document.getElementById('e2eEncryptionToggle');
         const hideFilenameToggle = document.getElementById('e2eHideFilenameToggle');
         const useE2E = e2eToggle && e2eToggle.checked && window.SafeShareCrypto;
         const hideFilename = useE2E && hideFilenameToggle && hideFilenameToggle.checked;
 
         let fileToUpload = selectedFile;
+        let encryptionKey = null; // Base64url, for the link's fragment
 
         // E2E encryption: encrypt the file in browser before upload
         if (useE2E) {
             try {
                 uploadProgress.classList.remove('hidden');
                 uploadButton.disabled = true;
+                setDropZoneDisabled(true);
+                removeFileButton.classList.add('hidden'); // back as Cancel once sending starts
                 progressText.textContent = 'Reading file...';
                 setProgress(progressFill, 0);
 
@@ -1215,7 +1279,7 @@
                 setProgress(progressFill, 10);
 
                 const cryptoKey = await SafeShareCrypto.generateEncryptionKey();
-                e2eExportedKey = await SafeShareCrypto.exportKey(cryptoKey);
+                encryptionKey = await SafeShareCrypto.exportKey(cryptoKey);
 
                 // Ghost mode: pad to a PADME size bucket inside the encryption so the stored
                 // size doesn't reveal the file size. The framed payload (SF02) also carries the
@@ -1256,24 +1320,21 @@
                 resetProgress();
                 return;
             }
-        } else {
-            e2eExportedKey = null;
         }
 
         // Check if file should use chunked upload
         if (serverConfig.chunked_upload_enabled &&
             fileToUpload.size >= serverConfig.chunked_upload_threshold) {
             console.log('Using chunked upload for large file:', formatFileSize(fileToUpload.size));
-            await handleChunkedUpload(fileToUpload, useE2E);
+            await handleChunkedUpload(fileToUpload, encryptionKey);
         } else {
             console.log('Using simple upload for file:', formatFileSize(fileToUpload.size));
-            await handleSimpleUpload(fileToUpload, useE2E);
+            await handleSimpleUpload(fileToUpload, encryptionKey);
         }
     }
 
     // Upload the selected files as one bundle and show its one link.
     async function handleBundleUpload() {
-        if (uploadBlocked || bundleUploading || !window.SafeShareBundleUpload) return;
         const files = selectedFiles.slice();
         const e2eToggle = document.getElementById('e2eEncryptionToggle');
         const hideFilenameToggle = document.getElementById('e2eHideFilenameToggle');
@@ -1293,6 +1354,11 @@
         progressText.textContent = 'Starting upload...';
         setProgress(progressFill, 0);
 
+        // Encryption still to come is estimated from the files prepared so far
+        let preparingSince = null;
+        let preparingTimer = null;
+        let preparedMs = 0;
+        let preparedBytes = 0;
         try {
             const result = await SafeShareBundleUpload.uploadBundle({
                 files: files,
@@ -1306,10 +1372,38 @@
                 maxFileSizeBytes: maxFileSizeBytes,
                 prepare: (serverConfig.strip_metadata && window.SafeShareMetadata) ? stripMetadataForUpload : null,
                 onProgress: (p) => {
-                    const overall = ((p.index + p.fraction) / p.count) * 100;
-                    setProgress(progressFill, overall);
-                    const verb = p.stage === 'preparing' ? 'Encrypting' : 'Uploading';
-                    progressText.textContent = `${verb} file ${p.index + 1} of ${p.count} • ${Math.round(p.fraction * 100)}%`;
+                    // An older bundle-upload.js from a cache reports in another shape
+                    if (p.fileCount === undefined) return;
+                    const done = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : p.filesDone / p.fileCount;
+                    setProgress(progressFill, done * 100);
+                    if (p.stage === 'preparing') {
+                        progressText.textContent = 'Encrypting...';
+                        preparingSince = Date.now();
+                        // Only after a while, so that small files don't make the speed flicker
+                        preparingTimer = setTimeout(blankUploadSpeed, 1000);
+                        return;
+                    }
+                    progressText.textContent = `Uploading: ${p.filesDone} of ${p.fileCount} files done`;
+                    const resumed = preparingSince !== null;
+                    if (resumed) {
+                        clearTimeout(preparingTimer);
+                        const pause = Date.now() - preparingSince;
+                        preparingSince = null;
+                        skipUploadStatsTime(pause);
+                        preparedMs += pause;
+                        preparedBytes += files[p.filesDone].size;
+                    }
+                    if (p.totalBytes > 0 && p.loadedBytes >= p.totalBytes) {
+                        // Nothing left to send; the server may still be working
+                        blankUploadStats();
+                        return;
+                    }
+                    const extraSeconds = preparedBytes > 0
+                        ? preparedMs / 1000 / preparedBytes * (p.totalBytes - preparedBytes)
+                        : 0;
+                    updateUploadStats(p.loadedBytes, p.totalBytes, extraSeconds);
+                    // The pause may have blanked the speed, and the next sample is not due yet
+                    if (resumed) showUploadStats(p.loadedBytes, p.totalBytes, extraSeconds);
                 }
             });
             bundleUploading = false;
@@ -1325,6 +1419,8 @@
             showToast(`No link was created. ${which}${message}`, 'error', 7000);
             resetProgress();
             if (selectedFiles.length > 1) showBundleSelection();
+        } finally {
+            clearTimeout(preparingTimer);
         }
     }
 
@@ -1344,7 +1440,6 @@
             max_downloads: bundle.max_downloads,
             completed_downloads: 0
         };
-        sendUploadCompleteNotification(currentShareData);
 
         document.getElementById('e2eBadge')?.classList.toggle('hidden', !isE2E);
         document.getElementById('e2eWarning')?.classList.toggle('hidden', !isE2E);
@@ -1386,6 +1481,8 @@
         uploadState = 'idle';
         hideUploadWarning();
         showToast(`${result.files.length} files uploaded under one link`, 'success', 3000);
+
+        sendUploadCompleteNotification(currentShareData);
     }
 
     // Why metadata couldn't be removed, by SafeShareMetadata error code
@@ -1472,7 +1569,8 @@
     }
 
     // Handle simple upload (existing logic for files below threshold)
-    async function handleSimpleUpload(fileToUpload, isClientEncrypted) {
+    // encryptionKey: set if the file was encrypted in the browser
+    async function handleSimpleUpload(fileToUpload, encryptionKey) {
         const file = fileToUpload || selectedFile;
         if (!file) return;
 
@@ -1495,7 +1593,7 @@
             formData.append('password', password);
         }
 
-        if (isClientEncrypted) {
+        if (encryptionKey) {
             formData.append('client_encrypted', 'true');
         }
 
@@ -1537,11 +1635,20 @@
 
             // Load event
             xhr.addEventListener('load', () => {
+                let reply;
+                try {
+                    reply = JSON.parse(xhr.responseText);
+                    if (!reply) throw new Error('empty reply');
+                } catch (e) {
+                    // Not from SafeShare itself, such as a proxy's error page
+                    showToast('Upload failed. Please try again.', 'error', 4000);
+                    resetProgress();
+                    return;
+                }
                 if (xhr.status === 201) {
-                    const response = JSON.parse(xhr.responseText);
-                    showResults(response);
+                    showResults(reply, encryptionKey);
                 } else {
-                    const error = JSON.parse(xhr.responseText);
+                    const error = reply;
                     // Show user-friendly error message
                     let errorMsg = error.error || 'Upload failed';
                     // ADR-015 error codes get a clearer, purpose-specific message.
@@ -1575,8 +1682,10 @@
             });
 
             xhr.open('POST', '/api/upload');
-            if (isClientEncrypted) xhr.setRequestHeader('X-SafeShare-Client-Encrypted', 'true');
+            if (encryptionKey) xhr.setRequestHeader('X-SafeShare-Client-Encrypted', 'true');
+            const ended = new Promise((resolve) => xhr.addEventListener('loadend', resolve));
             xhr.send(formData);
+            await ended;
 
         } catch (error) {
             showToast('Upload failed: ' + error.message, 'error', 4000);
@@ -1585,7 +1694,7 @@
     }
 
     // Handle chunked upload for large files
-    async function handleChunkedUpload(fileToUpload, isClientEncrypted) {
+    async function handleChunkedUpload(fileToUpload, encryptionKey) {
         const file = fileToUpload || selectedFile;
         if (!file) return;
 
@@ -1607,19 +1716,28 @@
         setDropZoneDisabled(true);
         progressText.textContent = 'Preparing to upload...';
 
+        // Once this upload has failed or been cancelled the page is ready for the
+        // next one, but chunks already on their way can keep this one going. From
+        // then on it must leave the page alone.
+        let uploader = null;
+        const isCurrent = () => currentChunkedUploader === uploader;
+        const onEvent = (event, handler) => uploader.on(event, (data) => {
+            if (isCurrent()) handler(data);
+        });
+
         try {
             // Create uploader instance
-            const uploader = new ChunkedUploader(file, {
+            uploader = new ChunkedUploader(file, {
                 expiresInHours: (expiresIn >= 0) ? expiresIn : 24, // Support 0 for "never expire"
                 maxDownloads: maxDl,
                 password: password,
-                clientEncrypted: !!isClientEncrypted,
+                clientEncrypted: !!encryptionKey,
                 persistState: !serverConfig.anonymous_mode // Ghost mode: no resume state on this device
             });
             currentChunkedUploader = uploader; // Store for cancellation
 
             // Register progress event
-            uploader.on('progress', (data) => {
+            onEvent('progress', (data) => {
                 const percent = data.percentage;
                 setProgress(progressFill, percent);
 
@@ -1632,7 +1750,7 @@
             });
 
             // Register error event
-            uploader.on('error', (data) => {
+            onEvent('error', (data) => {
                 console.error('Chunked upload error:', data);
 
                 // ADR-015: a machine-readable error_code from the assembly
@@ -1656,23 +1774,26 @@
                 // Explanations get long enough on screen to be read.
                 showToast(errorMessage, 'error', knownErrorMessage(data.code) ? 7000 : 4000);
                 resetProgress();
+                // Stop the chunks still on their way. After the reset, so that
+                // the 'cancelled' event is no longer this page's concern.
+                uploader.abort();
             });
 
             // Register complete event
-            uploader.on('complete', (data) => {
+            onEvent('complete', (data) => {
                 console.log('Chunked upload complete:', data);
-                showResults(data);
+                showResults(data, encryptionKey);
             });
 
             // Register cancelled event
-            uploader.on('cancelled', (data) => {
+            onEvent('cancelled', (data) => {
                 console.log('Chunked upload cancelled:', data);
                 showToast('Upload cancelled', 'info', 3000);
                 resetProgress();
             });
 
             // Register assembling event (when file assembly starts)
-            uploader.on('assembling', (data) => {
+            onEvent('assembling', (data) => {
                 console.log('File assembly started:', data);
                 // ADR-015: assembly now includes a synchronous malware scan
                 // before the file is stored.
@@ -1684,7 +1805,7 @@
             });
 
             // Register assembling progress event (polling updates)
-            uploader.on('assembling_progress', (data) => {
+            onEvent('assembling_progress', (data) => {
                 console.log('Assembly progress:', data);
                 // Update UI with polling status
                 const verb = serverConfig.malware_scan_enabled ? 'Processing and scanning' : 'Assembling file';
@@ -1709,6 +1830,9 @@
             console.log('Chunked upload successful:', result);
 
         } catch (error) {
+            // The 'error' and 'cancelled' events have already reset the page
+            if (!isCurrent()) return;
+
             // Don't show error toast (or log an error) for user-initiated
             // cancellation, or for a failure the uploader's 'error' event
             // already reported (it's marked error.reported).
@@ -1728,15 +1852,15 @@
         }
     }
 
-    // Show results
-    function showResults(data) {
+    // Show results. encryptionKey: this upload's own key, if it was encrypted
+    function showResults(data, encryptionKey) {
         try {
             // If E2E encrypted, construct URL with key fragment
             let displayUrl = data.download_url;
-            const isE2E = !!e2eExportedKey;
+            const isE2E = !!encryptionKey;
             if (isE2E) {
                 const baseUrl = window.location.origin;
-                displayUrl = SafeShareCrypto.buildEncryptedUrl(baseUrl, data.claim_code, e2eExportedKey);
+                displayUrl = SafeShareCrypto.buildEncryptedUrl(baseUrl, data.claim_code, encryptionKey);
             }
 
             // Store data for sharing (override download_url and filename if E2E)
@@ -1748,9 +1872,6 @@
                     currentShareData.file_size = selectedFile.size; // real size, not the padded stored size
                 }
             }
-
-            // Send browser notification (after E2E overrides so it shows real filename)
-            sendUploadCompleteNotification(currentShareData);
 
             // Show/hide E2E badge and warning
             const e2eBadge = document.getElementById('e2eBadge');
@@ -1826,6 +1947,9 @@
 
             // Show success toast
             showToast('File uploaded successfully', 'success', 3000);
+
+            // Send browser notification (after E2E overrides so it shows real filename)
+            sendUploadCompleteNotification(currentShareData);
         } catch (error) {
             console.error('Error showing results:', error);
             showToast('Upload successful but error displaying results', 'warning', 4000);
@@ -1931,8 +2055,17 @@
         }
     }
 
-    // Disable/enable drop zone during upload
+    // Disable/enable drop zone, and every other way to change the files, during upload
     function setDropZoneDisabled(disabled) {
+        selectionLocked = disabled;
+        const list = document.getElementById('bundleFileList');
+        if (list) {
+            list.querySelectorAll('.bundle-file-remove').forEach((button) => { button.disabled = disabled; });
+            // With its buttons off, a long list needs the focus itself to scroll by keyboard
+            if (disabled) list.setAttribute('tabindex', '0');
+            else list.removeAttribute('tabindex');
+        }
+
         if (dropZone) {
             if (disabled) {
                 dropZone.classList.add('disabled');
@@ -1971,7 +2104,8 @@
     // Upload speed/ETA tracking (exponential moving average over progress events)
     let uploadStatsState = null;
 
-    function updateUploadStats(loadedBytes, totalBytes) {
+    // extraSeconds: time still needed besides sending, added to the time left
+    function updateUploadStats(loadedBytes, totalBytes, extraSeconds = 0) {
         if (!uploadSpeedEl || !uploadETAEl) return;
         const now = Date.now();
         if (!uploadStatsState) {
@@ -1992,17 +2126,34 @@
             ? uploadStatsState.speed * 0.7 + instantSpeed * 0.3
             : instantSpeed;
 
-        if (uploadStatsState.speed > 0) {
-            uploadSpeedEl.textContent = `${formatFileSize(uploadStatsState.speed)}/s`;
-            const remainingSeconds = (totalBytes - loadedBytes) / uploadStatsState.speed;
-            uploadETAEl.textContent = `${formatTimeRemaining(remainingSeconds)} remaining`;
-        }
+        showUploadStats(loadedBytes, totalBytes, extraSeconds);
+    }
+
+    function showUploadStats(loadedBytes, totalBytes, extraSeconds) {
+        if (!uploadSpeedEl || !uploadETAEl || !(uploadStatsState?.speed > 0)) return;
+        // Rounded: formatFileSize has no unit for a fraction of a byte
+        uploadSpeedEl.textContent = `${formatFileSize(Math.round(uploadStatsState.speed))}/s`;
+        const remainingSeconds = (totalBytes - loadedBytes) / uploadStatsState.speed + extraSeconds;
+        uploadETAEl.textContent = `${formatTimeRemaining(remainingSeconds)} remaining`;
+    }
+
+    function blankUploadSpeed() {
+        if (uploadSpeedEl) uploadSpeedEl.textContent = '';
+    }
+
+    function blankUploadStats() {
+        blankUploadSpeed();
+        if (uploadETAEl) uploadETAEl.textContent = '';
+    }
+
+    // Leaves a pause in sending, such as encrypting the next file, out of the speed
+    function skipUploadStatsTime(ms) {
+        if (uploadStatsState) uploadStatsState.lastTime += ms;
     }
 
     function resetUploadStats() {
         uploadStatsState = null;
-        if (uploadSpeedEl) uploadSpeedEl.textContent = '';
-        if (uploadETAEl) uploadETAEl.textContent = '';
+        blankUploadStats();
     }
 
     function resetProgress() {
@@ -2018,7 +2169,6 @@
         uploadState = 'idle';
         currentUploadXhr = null;
         currentChunkedUploader = null;
-        e2eExportedKey = null;
         updateRemoveButtonState();
         hideUploadWarning();
     }
@@ -2790,22 +2940,26 @@
      * @param {Object} data - Upload completion data
      */
     function sendUploadCompleteNotification(data) {
-        // Check if Notification API is supported
-        if (!('Notification' in window)) {
-            console.log('Browser does not support notifications');
-            return;
-        }
+        try {
+            // Check if Notification API is supported
+            if (!('Notification' in window)) {
+                console.log('Browser does not support notifications');
+                return;
+            }
 
-        // Check permission
-        if (Notification.permission === 'granted') {
-            showNotification(data);
-        } else if (Notification.permission !== 'denied') {
-            // Request permission
-            Notification.requestPermission().then(permission => {
-                if (permission === 'granted') {
-                    showNotification(data);
-                }
-            });
+            // Check permission
+            if (Notification.permission === 'granted') {
+                showNotification(data);
+            } else if (Notification.permission !== 'denied') {
+                // Request permission
+                Notification.requestPermission().then(permission => {
+                    if (permission === 'granted') {
+                        showNotification(data);
+                    }
+                });
+            }
+        } catch (e) {
+            console.warn('Failed to send notification:', e);
         }
     }
 
@@ -2953,6 +3107,7 @@
         }
 
         const doDecrypt = async () => {
+            window.SafeShareWakeLock?.hold();
             try {
                 // Step 1: Get file info (check password, get filename)
                 title.textContent = 'Checking file...';
@@ -2970,7 +3125,10 @@
                 // SH-1.5: password goes in the X-File-Password header, not the URL.
                 let passwordHeader = null;
                 if (fileInfo.password_required) {
+                    // The screen may turn off while waiting for the password
+                    window.SafeShareWakeLock?.release();
                     const password = await requestPassword();
+                    window.SafeShareWakeLock?.hold();
                     if (!password) {
                         // User cancelled — close overlay and clean URL
                         overlay.classList.add('hidden');
@@ -3060,22 +3218,21 @@
                 errorEl.classList.remove('hidden');
                 retryBtn.classList.remove('hidden');
                 closeBtn.classList.remove('hidden');
+            } finally {
+                window.SafeShareWakeLock?.release();
             }
         };
 
-        // Set up retry button
-        retryBtn.addEventListener('click', function onRetry() {
-            retryBtn.removeEventListener('click', onRetry);
+        // onclick, not addEventListener: opening the overlay for another file
+        // must replace the previous file's handlers
+        retryBtn.onclick = () => {
             resetOverlayUI();
             doDecrypt();
-        });
-
-        // Set up close button
-        closeBtn.addEventListener('click', function onClose() {
-            closeBtn.removeEventListener('click', onClose);
+        };
+        closeBtn.onclick = () => {
             overlay.classList.add('hidden');
             history.replaceState(null, '', window.location.pathname);
-        });
+        };
 
         await doDecrypt();
     }

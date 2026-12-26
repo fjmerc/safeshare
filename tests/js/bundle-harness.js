@@ -92,16 +92,16 @@ async function startServer(env = {}) {
 
 const CONTENT_TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json' };
 
-/** Serve index.html and /assets/*.js|css from the working tree. */
-async function routeWorkingTree(context, baseURL) {
+/** Serve index.html and /assets/*.js|css from root (default: the working tree). */
+async function routeWorkingTree(context, baseURL, root = webRoot) {
     const serve = (file) => async (route) => {
         if (!fs.existsSync(file)) return route.continue();
         await route.fulfill({ status: 200, contentType: CONTENT_TYPES[path.extname(file)] || 'application/octet-stream', body: fs.readFileSync(file) });
     };
-    await context.route(baseURL + '/', serve(path.join(webRoot, 'index.html')));
+    await context.route(baseURL + '/', serve(path.join(root, 'index.html')));
     await context.route(/\/assets\/[^/?]+\.(js|css)(\?.*)?$/, (route) => {
         const name = new URL(route.request().url()).pathname.replace(/^\/assets\//, '');
-        return serve(path.join(webRoot, 'assets', name))(route);
+        return serve(path.join(root, 'assets', name))(route);
     });
 }
 
@@ -141,4 +141,4 @@ function makeFiles(spec) {
 // A 1x1 PNG.
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
-module.exports = { requireBrowserTests, loadPlaywright, startServer, newBrowserContext, check, finish, makeFiles, PNG_1PX, repoRoot };
+module.exports = { requireBrowserTests, loadPlaywright, freePort, startServer, newBrowserContext, routeWorkingTree, check, finish, makeFiles, PNG_1PX, repoRoot };

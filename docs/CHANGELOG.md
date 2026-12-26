@@ -35,6 +35,67 @@ See `docs/VERSION_STRATEGY.md` for full explanation.
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-25
+
+### Added
+
+- Paste a screenshot or copied file on the upload page with Ctrl+V (⌘V on a Mac). It replaces the current selection, and nothing uploads until you press the button.
+
+### Fixed
+
+- Choosing the same file again with Browse now works after another file has replaced it.
+- Long file names no longer spill out of pop-up messages.
+
+## [1.27.0] - 2026-12-25
+
+### Added
+
+- Uploading several files now shows speed and time remaining.
+- The screen stays awake during uploads and downloads, where the browser supports it.
+- A startup warning when the hourly upload or download limit is lower than `MAX_FILES_PER_BUNDLE`.
+
+### Changed
+
+- The CLI and Go SDK now send and fetch up to four files of a bundle at once. Bundles of many small files finish sooner; large files are limited mainly by your connection.
+- Go SDK: `OnProgress` in `UploadBundle` now covers the whole bundle instead of each file, and upload progress counts bytes as they are sent.
+- Long file lists scroll, so links with up to 100 files stay easy to use.
+- The receive page retries when the server is briefly busy and explains when the hourly download limit is reached.
+- In Chrome, "Save all" sends more than 10 files or 50 MB straight to Downloads.
+
+### Fixed
+
+- Pressing Ctrl+C during a CLI bundle download now removes its temporary folder.
+- One file that is no longer available no longer blocks the rest of a link.
+- The upload form no longer gets stuck after an unexpected server reply.
+- "Try Again" on an encrypted download now works more than once.
+
+### Security
+
+- A file removed from the list during an upload is no longer shared. Files can't be changed until the upload ends.
+- Starting a new upload right after a failed encrypted one no longer produces a link without its key.
+
+## [1.26.3] - 2026-12-20
+
+### Fixed
+
+- Sharing several photos or files at once to the installed app from a phone's share sheet now brings all of them onto the upload page as one bundle link. Before, only the first file arrived. A share keeps at most 100 files and says how many were left out.
+- If the app can't save a share (for example, when the phone is low on storage), it now removes any files it had already saved and shows an error, instead of leaving them in the app's storage.
+
+### Security
+
+- The check that turns away share uploads posted by other websites now works. It read a header that the browser hides from the app, so it never blocked anything. Nothing ever uploaded without the user pressing Upload.
+
+## [1.26.2] - 2026-12-15
+
+### Security
+
+- Built with Go 1.27.5, which fixes six standard-library vulnerabilities reachable from SafeShare (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052) in `net/http`, `net/http/internal/http2`, `mime/multipart` and `encoding/json`. Most let a crafted request make the server use excessive CPU or memory.
+
+### Changed
+
+- The web UI footer no longer links to the source repository.
+- Dependency updates: go-oidc 3.22.0, modernc.org/sqlite 1.64.0, AWS SDK group, Alpine 3.25 base image, and GitHub Actions bumps.
+
 ## [1.26.1] - 2026-11-30
 
 ### Fixed

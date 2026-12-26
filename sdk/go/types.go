@@ -60,7 +60,13 @@ type UploadOptions struct {
 	DownloadLimit *int
 	// Password protects the file with a password.
 	Password string
-	// OnProgress is called with upload progress updates.
+	// OnProgress is called with upload progress updates. It may be called from
+	// another goroutine, but never concurrently for one upload and never after
+	// the upload returns. A panic in it can't be recovered around the upload
+	// call. An empty file reports 100% once.
+	//
+	// For UploadBundle it covers the whole bundle: BytesUploaded and
+	// TotalBytes are sums over all its files, and the chunk fields stay 0.
 	OnProgress func(UploadProgress)
 
 	// Encrypt selects end-to-end encryption (default EncryptAuto). Encrypted
@@ -88,7 +94,7 @@ type UploadOptions struct {
 type UploadProgress struct {
 	// BytesUploaded is the number of bytes uploaded so far.
 	BytesUploaded int64
-	// TotalBytes is the total file size.
+	// TotalBytes is the total file size (for a bundle, of all its files).
 	TotalBytes int64
 	// Percentage is the completion percentage (0-100).
 	Percentage int
